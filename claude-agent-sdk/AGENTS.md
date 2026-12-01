@@ -54,7 +54,7 @@ npm run brief -- --dm   # ...and DM it to daily_brief.recipient_slack_id
 npm run brief -- --dm U09RKSU0QSX   # preview someone else's brief; "Needs you" stays anchored on the configured recipient
 npm run dashboard-sync:coverage   # Which internal channel feeds which client dashboard? (free)
 npm run dashboard-sync            # Build today's dashboard cards and print them (sends nothing, changes nothing)
-npm run dashboard-sync -- --only reo --dm   # ...one dashboard, and DM the card (a lead still has to approve)
+npm run dashboard-sync -- --only reo --send # ...one dashboard, and post its card in #client-dashboard-updates (a lead still has to approve)
 npm run lint         # Biome lint and format check
 npm run lint:fix     # Auto-fix lint and format issues
 npm run check        # Type check JavaScript with tsc (checkJs)

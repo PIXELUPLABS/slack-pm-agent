@@ -3,7 +3,7 @@ import { untrusted } from '../agent/tools/read-link.js';
 import { buildApprovalCard } from '../approvals/card-builder.js';
 import { proposalStore } from '../approvals/store.js';
 import { loadConventions } from '../config/index.js';
-import { classifyChannelName } from '../config/resolver.js';
+import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { shouldRun, zonedParts } from './client-updates.js';
 import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './daily-brief.js';
@@ -13,7 +13,7 @@ import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './dai
  * client's INTERNAL channel.
  *
  * Gather (plain code) → propose (one toolless model turn per project that had activity) → check (plain
- * code) → one approval card per project, DMed to `dashboard_sync.recipient_slack_id`. Nothing reaches a
+ * code) → one approval card per project, posted in the team's `dashboard_sync.channel` (#client-dashboard-updates). Nothing reaches a
  * dashboard until a lead taps Approve; then `approvals/executor.js` makes each change through the
  * dashboard's bot endpoint (`integrations/dashboard.js`), where updates are always drafts and new tasks
  * are hidden from the client.
@@ -25,7 +25,8 @@ import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './dai
  *    ids must exist on that project, a status change must change something, a link must appear in the
  *    messages (never invented), new tasks stay hidden, and anything else is dropped and reported.
  *  - Quiet channels cost nothing: no activity, no model call, no card.
- *  - Delivery is a DM and asserts Slack handed back a `D…` conversation.
+ *  - Cards go to one internal team channel, checked by NAME before every run (`canBotPostInChannel`,
+ *    fail-closed), so they can never land in a client's channel.
  */
 
 const TICK_MS = 60 * 1000;
@@ -54,7 +55,7 @@ export function syncSettings(conventions) {
   const cfg = conventions.dashboard_sync || {};
   return {
     enabled: cfg.enabled === true,
-    recipientId: cfg.recipient_slack_id || '',
+    channel: cfg.channel || '',
     days: cfg.days || DEFAULTS.days,
     hour: cfg.hour ?? DEFAULTS.hour,
     minute: cfg.minute ?? DEFAULTS.minute,
@@ -429,17 +430,26 @@ function rosterOf(conventions) {
 }
 
 /**
- * Open a DM and prove it is one, so no path here can post into a channel.
- * @param {import('@slack/web-api').WebClient} client
- * @param {string} userId
- * @returns {Promise<string>}
+ * The team channel the cards go to, by name or ID. The bot must be in it, and it must not be
+ * client-facing: checked by name here and again by the shared guard, which fails closed.
+ * @param {{ client: import('@slack/web-api').WebClient, conventions: import('../config/index.js').Conventions, workspace: Map<string, { id: string, name: string, isPrivate: boolean, isMember: boolean }>, ref: string }} args
+ * @returns {Promise<{ id: string, name: string }>}
  */
-async function openDm(client, userId) {
-  const opened = await client.conversations.open({ users: userId });
-  const channel = /** @type {any} */ (opened)?.channel?.id;
-  if (!channel) throw new Error(`Could not open a DM with ${userId}.`);
-  if (!/^D/.test(channel)) throw new Error(`Refusing to post: ${channel} is not a DM conversation.`);
-  return channel;
+export async function resolvePostChannel({ client, conventions, workspace, ref }) {
+  const wanted = String(ref || '')
+    .trim()
+    .replace(/^#/, '');
+  if (!wanted) throw new Error('dashboard_sync.channel is not set, so there is nowhere to send the cards.');
+  const entry =
+    workspace.get(wanted) || [...workspace.values()].find((c) => c.name.toLowerCase() === wanted.toLowerCase());
+  if (!entry) throw new Error(`No channel "${wanted}" visible to the bot. Check the name, or invite the bot to it.`);
+  if (classifyChannelName(entry.name).kind === 'client-external') {
+    throw new Error(`Refusing to post: #${entry.name} is a client-facing channel.`);
+  }
+  if (!entry.isMember) throw new Error(`The bot is not in #${entry.name}. Invite it with /invite.`);
+  const guard = await canBotPostInChannel({ client, conventions, channelId: entry.id });
+  if (!guard.allowed) throw new Error(`Refusing to post in #${entry.name}: ${guard.reason}`);
+  return { id: entry.id, name: entry.name };
 }
 
 /**
@@ -460,15 +470,17 @@ export async function runDashboardSync({
 }) {
   const conventions = given || loadConventions();
   const settings = syncSettings(conventions);
-  const recipient = deliverTo || settings.recipientId;
-  if (deliver && !recipient)
-    throw new Error('dashboard_sync.recipient_slack_id is not set, so there is no one to send the cards to.');
   const from = since || windowStart(new Date(), settings.lookbackHours);
 
   const projects = only?.length
     ? Object.fromEntries(Object.entries(settings.projects).filter(([slug]) => only.includes(slug)))
     : settings.projects;
-  const { matched, problems } = selectProjectChannels(workspace || (await listWorkspaceChannels(client)), projects);
+  const ws = workspace || (await listWorkspaceChannels(client));
+  // Settle where the cards go before spending anything: a bad channel stops the run up front.
+  const target = deliver
+    ? await resolvePostChannel({ client, conventions, workspace: ws, ref: deliverTo || settings.channel })
+    : null;
+  const { matched, problems } = selectProjectChannels(ws, projects);
 
   const { active, quiet, unreadable } = await gatherChannelActivity({
     client,
@@ -491,8 +503,6 @@ export async function runDashboardSync({
   ];
   /** @type {string[]} */
   const nothing = quiet.map((q) => matched.find((m) => m.channel.id === q.id)?.slug || q.name);
-
-  const dm = deliver ? await openDm(client, recipient) : null;
 
   for (const { slug, channel } of matched) {
     const activity = activityById.get(channel.id);
@@ -518,7 +528,7 @@ export async function runDashboardSync({
       }
 
       let proposalId = null;
-      if (dm) {
+      if (target) {
         const proposal = proposalStore.create({
           type: 'dashboard_sync',
           payload: {
@@ -530,14 +540,15 @@ export async function runDashboardSync({
             changes,
             dropped,
           },
-          requesterId: recipient,
+          // A scheduled run, not a person: the card says so, and canApprove is lead-only either way.
+          requesterId: 'dashboard-sync',
         });
         const posted = await client.chat.postMessage({
-          channel: dm,
+          channel: target.id,
           text: `Dashboard changes for ${view.project.name}, from #${channel.name}`,
           blocks: buildApprovalCard(proposal),
         });
-        proposalStore.attachMessage(proposal.id, dm, /** @type {string} */ (posted.ts));
+        proposalStore.attachMessage(proposal.id, target.id, /** @type {string} */ (posted.ts));
         proposalId = proposal.id;
       }
       cards.push({ slug, channel: channel.name, changes, dropped, proposalId });
@@ -547,7 +558,7 @@ export async function runDashboardSync({
     }
   }
 
-  return { since: from, cards, nothing, failed, deliveredTo: dm ? recipient : null };
+  return { since: from, cards, nothing, failed, deliveredTo: target ? `#${target.name}` : null };
 }
 
 /**

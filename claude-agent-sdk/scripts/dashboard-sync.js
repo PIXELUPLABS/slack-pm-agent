@@ -4,7 +4,12 @@ import { WebClient } from '@slack/web-api';
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { listWorkspaceChannels } from '../schedules/daily-brief.js';
-import { runDashboardSync, selectProjectChannels, syncSettings } from '../schedules/dashboard-sync.js';
+import {
+  resolvePostChannel,
+  runDashboardSync,
+  selectProjectChannels,
+  syncSettings,
+} from '../schedules/dashboard-sync.js';
 
 /**
  * Run the daily dashboard sync by hand, before trusting the schedule.
@@ -16,10 +21,10 @@ import { runDashboardSync, selectProjectChannels, syncSettings } from '../schedu
  *   node scripts/dashboard-sync.js                   # build every card and print it
  *   node scripts/dashboard-sync.js --only reo        # just one dashboard (comma-separate several)
  *   node scripts/dashboard-sync.js --hours 72        # look further back than lookback_hours
- *   node scripts/dashboard-sync.js --dm              # ...and DM the cards to dashboard_sync.recipient_slack_id
- *   node scripts/dashboard-sync.js --dm U09RKSU0QSX  # ...or to someone else
+ *   node scripts/dashboard-sync.js --send            # ...and post the cards in dashboard_sync.channel
+ *   node scripts/dashboard-sync.js --send some-team-channel   # ...or in another internal channel
  *
- * Even with --dm, a dashboard only changes when a lead taps Approve on a card.
+ * Even with --send, a dashboard only changes when a lead taps Approve on a card.
  * Needs SLACK_BOT_TOKEN, and for anything but --coverage, ANTHROPIC_API_KEY and DASHBOARD_BOT_KEY.
  */
 
@@ -51,8 +56,14 @@ if (argv.includes('--coverage')) {
   const { matched, problems } = selectProjectChannels(workspace, settings.projects);
   console.log(
     `Dashboard sync is ${settings.enabled ? 'ON' : 'OFF'}: ${settings.days.length === 7 ? 'every day' : settings.days.join('/')} at ` +
-      `${settings.hour}:${String(settings.minute).padStart(2, '0')} ${settings.timezone}, cards to ${settings.recipientId || '(nobody set)'}.\n`,
+      `${settings.hour}:${String(settings.minute).padStart(2, '0')} ${settings.timezone}, cards to #${settings.channel.replace(/^#/, '') || '(no channel set)'}.\n`,
   );
+  try {
+    const target = await resolvePostChannel({ client, conventions, workspace, ref: settings.channel });
+    console.log(`  ✓ cards go to #${target.name}\n`);
+  } catch (e) {
+    console.log(`  ✗ cards: ${/** @type {Error} */ (e).message}\n`);
+  }
   for (const m of matched) console.log(`  ✓ /${m.slug}  ←  #${m.channel.name}`);
   for (const p of problems) console.log(`  ✗ /${p.slug}  ${p.reason}`);
   if (process.env.DASHBOARD_BOT_KEY) {
@@ -74,12 +85,12 @@ if (argv.includes('--coverage')) {
 }
 
 const hours = Number(flagValue('--hours'));
-const dmIndex = argv.indexOf('--dm');
+const sendIndex = argv.indexOf('--send');
 const result = await runDashboardSync({
   client,
   conventions,
-  deliver: dmIndex !== -1,
-  deliverTo: flagValue('--dm'),
+  deliver: sendIndex !== -1,
+  deliverTo: flagValue('--send'),
   since: Number.isFinite(hours) && hours > 0 ? new Date(Date.now() - hours * 3600_000).toISOString() : undefined,
   only,
 });
@@ -105,5 +116,5 @@ if (result.failed.length) {
 console.log(
   result.deliveredTo
     ? `\nCards sent to ${result.deliveredTo}. Nothing changes until a lead approves.`
-    : '\nDry run: nothing was sent and no dashboard changed. Add --dm to send the cards.',
+    : '\nDry run: nothing was sent and no dashboard changed. Add --send to post the cards.',
 );

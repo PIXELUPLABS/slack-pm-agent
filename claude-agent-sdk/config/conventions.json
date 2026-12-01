@@ -304,7 +304,7 @@
   },
   "dashboard_sync": {
     "enabled": true,
-    "recipient_slack_id": "U0760QB4EGZ",
+    "channel": "client-dashboard-updates",
     "days": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
     "hour": 19,
     "minute": 0,

@@ -48,7 +48,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled: boolean, days: string[], hour: number, minute: number, timezone: string }} client_updates
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
- * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, string> }} [dashboard_sync] - Daily: each client dashboard (link → its {key}-internal channel, by name or ID) gets one approval card of proposed changes, DMed to recipient_slack_id.
+ * @property {{ enabled?: boolean, channel?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, string> }} [dashboard_sync] - Daily: each client dashboard (link → its {key}-internal channel, by name or ID) gets one approval card of proposed changes, posted in `channel` (an internal team channel, by name or ID).
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
  */
 
@@ -274,11 +274,13 @@ export function validateConventions(data) {
       if (ds.enabled !== undefined && typeof ds.enabled !== 'boolean') {
         problems.push('dashboard_sync.enabled must be a boolean when present');
       }
-      if (ds.recipient_slack_id !== undefined && typeof ds.recipient_slack_id !== 'string') {
-        problems.push('dashboard_sync.recipient_slack_id must be a string when present');
+      if (ds.channel !== undefined && typeof ds.channel !== 'string') {
+        problems.push('dashboard_sync.channel must be a channel name or ID when present');
+      } else if (typeof ds.channel === 'string' && /-pixelup$/i.test(ds.channel.trim())) {
+        problems.push('dashboard_sync.channel points at a client-facing channel; the cards are for the team');
       }
-      if (ds.enabled === true && !ds.recipient_slack_id) {
-        problems.push('dashboard_sync.recipient_slack_id is required when dashboard_sync.enabled is true');
+      if (ds.enabled === true && !ds.channel) {
+        problems.push('dashboard_sync.channel is required when dashboard_sync.enabled is true');
       }
       if (ds.days !== undefined) {
         if (!Array.isArray(ds.days)) problems.push('dashboard_sync.days must be an array when present');

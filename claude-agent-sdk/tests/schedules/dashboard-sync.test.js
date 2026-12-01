@@ -9,6 +9,7 @@ import {
   MAX_CHANGES,
   parseModelJson,
   proposeChanges,
+  resolvePostChannel,
   runDashboardSync,
   selectProjectChannels,
   syncSettings,
@@ -80,7 +81,7 @@ const conventions = /** @type {any} */ ({
   clients: {},
   channels: {},
   users: { U1: { name: 'Daksh Aswal', clickup_user_id: 1, role: 'lead' } },
-  dashboard_sync: { enabled: true, recipient_slack_id: 'U1', projects: { acme: 'acme-internal' } },
+  dashboard_sync: { enabled: true, channel: 'client-dashboard-updates', projects: { acme: 'acme-internal' } },
 });
 
 describe('syncSettings', () => {
@@ -341,16 +342,22 @@ describe('runDashboardSync', () => {
     conversations: {
       history: mock.fn(async () => ({ messages, has_more: false })),
       replies: mock.fn(async () => ({ messages: [], has_more: false })),
-      open: mock.fn(async () => ({ channel: { id: 'D1' } })),
+      info: mock.fn(async (/** @type {any} */ { channel }) => ({ channel: { id: channel, name: names[channel] } })),
     },
     chat: { postMessage: mock.fn(async () => ({ ts: '111.222' })) },
   });
-  const workspace = workspaceOf([{ id: 'C1', name: 'acme-internal' }]);
+  /** @type {Record<string, string>} */
+  const names = { C1: 'acme-internal', CU: 'client-dashboard-updates', CX: 'acme-pixelup' };
+  const workspace = workspaceOf([
+    { id: 'C1', name: 'acme-internal' },
+    { id: 'CU', name: 'client-dashboard-updates' },
+    { id: 'CX', name: 'acme-pixelup' },
+  ]);
   const answer = JSON.stringify({
     changes: [{ action: 'set_task_status', task_id: 't1', status: 'in_review', reason: 'Sent v2 to the client' }],
   });
 
-  it('DMs one card per project with changes, and writes nothing to the dashboard', async () => {
+  it('posts one card per project in the team channel, and writes nothing to the dashboard', async () => {
     const client = slackClient([{ type: 'message', user: 'U1', text: 'Sent v2 to the client', ts: String(now - 600) }]);
     const getView = mock.fn(async () => viewOf());
     const result = await runDashboardSync({
@@ -364,7 +371,10 @@ describe('runDashboardSync', () => {
     assert.strictEqual(result.cards.length, 1);
     assert.strictEqual(client.chat.postMessage.mock.callCount(), 1);
     const posted = /** @type {any} */ (client.chat.postMessage.mock.calls[0].arguments[0]);
-    assert.strictEqual(posted.channel, 'D1');
+    assert.strictEqual(posted.channel, 'CU');
+    assert.strictEqual(result.deliveredTo, '#client-dashboard-updates');
+    // A scheduled card mentions nobody, so posting it in a channel pings no one.
+    assert.ok(!JSON.stringify(posted.blocks).includes('<@'));
     const proposal = proposalStore.get(/** @type {string} */ (result.cards[0].proposalId));
     assert.strictEqual(proposal?.type, 'dashboard_sync');
     assert.strictEqual(proposal?.status, 'pending');
@@ -385,7 +395,7 @@ describe('runDashboardSync', () => {
     assert.strictEqual(result.cards.length, 1);
     assert.strictEqual(result.cards[0].proposalId, null);
     assert.strictEqual(client.chat.postMessage.mock.callCount(), 0);
-    assert.strictEqual(client.conversations.open.mock.callCount(), 0);
+    assert.strictEqual(client.conversations.info.mock.callCount(), 0);
   });
 
   it('a quiet channel costs no model call and no dashboard read', async () => {
@@ -406,18 +416,22 @@ describe('runDashboardSync', () => {
     assert.strictEqual(client.chat.postMessage.mock.callCount(), 0);
   });
 
-  it('refuses to deliver anywhere but a DM', async () => {
-    const client = slackClient([]);
-    client.conversations.open = mock.fn(async () => ({ channel: { id: 'C777' } }));
+  it('never posts the cards in a client-facing channel, and stops before any model call', async () => {
+    const client = slackClient([{ type: 'message', user: 'U1', text: 'Sent v2', ts: String(now - 600) }]);
+    const queryFn = mock.fn(fakeQuery(answer));
     await assert.rejects(
       runDashboardSync({
         client: /** @type {any} */ (client),
         conventions,
         workspace,
+        deliverTo: 'acme-pixelup',
+        query: /** @type {any} */ (queryFn),
         logger: { info() {}, error() {} },
       }),
-      /not a DM/,
+      /client-facing/,
     );
+    assert.strictEqual(queryFn.mock.callCount(), 0);
+    assert.strictEqual(client.chat.postMessage.mock.callCount(), 0);
   });
 
   it('reports a dashboard that fails, and carries on', async () => {
@@ -436,5 +450,39 @@ describe('runDashboardSync', () => {
     });
     assert.strictEqual(result.cards.length, 0);
     assert.match(result.failed[0].reason, /Unauthorized/);
+  });
+});
+
+describe('resolvePostChannel', () => {
+  const ws = workspaceOf([
+    { id: 'CU', name: 'client-dashboard-updates' },
+    { id: 'CO', name: 'other-team', isMember: false },
+    { id: 'CX', name: 'acme-pixelup' },
+  ]);
+  /** @type {Record<string, string>} */
+  const names = { CU: 'client-dashboard-updates', CO: 'other-team', CX: 'acme-pixelup' };
+  const client = /** @type {any} */ ({
+    conversations: { info: mock.fn(async (/** @type {any} */ { channel }) => ({ channel: { name: names[channel] } })) },
+  });
+
+  it('finds the channel by name (with or without #) or by ID', async () => {
+    assert.deepStrictEqual(
+      await resolvePostChannel({ client, conventions, workspace: ws, ref: '#client-dashboard-updates' }),
+      {
+        id: 'CU',
+        name: 'client-dashboard-updates',
+      },
+    );
+    assert.strictEqual((await resolvePostChannel({ client, conventions, workspace: ws, ref: 'CU' })).id, 'CU');
+  });
+
+  it('refuses a client-facing channel, a missing one, one the bot is not in, and no channel at all', async () => {
+    await assert.rejects(resolvePostChannel({ client, conventions, workspace: ws, ref: 'CX' }), /client-facing/);
+    await assert.rejects(resolvePostChannel({ client, conventions, workspace: ws, ref: 'nope' }), /No channel "nope"/);
+    await assert.rejects(
+      resolvePostChannel({ client, conventions, workspace: ws, ref: 'other-team' }),
+      /not in #other-team/,
+    );
+    await assert.rejects(resolvePostChannel({ client, conventions, workspace: ws, ref: '' }), /not set/);
   });
 });

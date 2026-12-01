@@ -210,7 +210,11 @@ export function buildApprovalCard(proposal) {
       elements: [
         {
           type: 'mrkdwn',
-          text: `Requested by <@${proposal.requesterId}> · nothing is written until approved`,
+          // A scheduled card has no person behind it, and a mention in a channel would ping someone.
+          text:
+            proposal.type === 'dashboard_sync'
+              ? 'Daily dashboard sync · only a lead can approve · nothing is written until approved'
+              : `Requested by <@${proposal.requesterId}> · nothing is written until approved`,
         },
       ],
     },

@@ -109,6 +109,14 @@ describe('dashboard_sync: executing', () => {
 });
 
 describe('dashboard_sync: config', () => {
+  it('refuses a client-facing channel for the cards', () => {
+    const fixture = JSON.parse(readFileSync(new URL('../fixtures/conventions.json', import.meta.url), 'utf8'));
+    assert.throws(
+      () => validateConventions({ ...fixture, dashboard_sync: { enabled: true, channel: 'acme-pixelup' } }),
+      /the cards are for the team/,
+    );
+  });
+
   const base = JSON.parse(readFileSync(new URL('../fixtures/conventions.json', import.meta.url), 'utf8'));
 
   it('accepts a valid section', () => {
@@ -117,7 +125,7 @@ describe('dashboard_sync: config', () => {
         ...base,
         dashboard_sync: {
           enabled: true,
-          recipient_slack_id: 'U1',
+          channel: 'client-dashboard-updates',
           hour: 19,
           minute: 0,
           projects: { reo: 'reo-internal' },
@@ -126,7 +134,7 @@ describe('dashboard_sync: config', () => {
     );
   });
 
-  it('refuses a client-facing channel, a bad link, a bad time and a missing recipient', () => {
+  it('refuses a client-facing channel, a bad link, a bad time and a missing cards channel', () => {
     assert.throws(
       () =>
         validateConventions({
@@ -143,7 +151,7 @@ describe('dashboard_sync: config', () => {
         /invalid dashboard link "Bad Link"/.test(e.message) &&
         /hour must be/.test(e.message) &&
         /invalid day "someday"/.test(e.message) &&
-        /recipient_slack_id is required/.test(e.message),
+        /channel is required/.test(e.message),
     );
   });
 });
