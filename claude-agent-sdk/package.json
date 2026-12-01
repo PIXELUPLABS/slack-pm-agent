@@ -10,6 +10,8 @@
     "recap:dryrun": "node scripts/meeting-recap-dryrun.js",
     "brief": "node scripts/daily-brief.js",
     "brief:coverage": "node scripts/daily-brief.js --coverage",
+    "dashboard-sync": "node scripts/dashboard-sync.js",
+    "dashboard-sync:coverage": "node scripts/dashboard-sync.js --coverage",
     "check": "npx tsc --checkJs --noEmit --skipLibCheck --esModuleInterop --target esnext --module nodenext --moduleResolution nodenext app.js",
     "start": "node app.js",
     "lint": "npx @biomejs/biome check .",

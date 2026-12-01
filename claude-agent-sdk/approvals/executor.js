@@ -9,6 +9,7 @@ import {
 } from '../config/index.js';
 import { canBotPostInChannel, resolveClientTargets } from '../config/resolver.js';
 import * as clickupDefault from '../integrations/clickup-mcp.js';
+import { dashboardConfig, runDashboardAction } from '../integrations/dashboard.js';
 import { resolveStage } from './scaffold-rules.js';
 
 /**
@@ -152,9 +153,16 @@ async function attachScreenshots(taskId, fileIds, slack, clickup) {
  * @param {import('../config/index.js').Conventions} conventions
  * @param {typeof clickupDefault} [clickup] - Injectable for tests.
  * @param {import('@slack/web-api').WebClient} [slack] - Bot Web API client, required for canvas writes.
+ * @param {{ approverId?: string, dashboard?: { runDashboardAction: typeof runDashboardAction, dashboardConfig?: typeof dashboardConfig } }} [context] - Who approved, and an injectable dashboard client for tests.
  * @returns {Promise<{ summary: string }>}
  */
-export async function executeProposal(proposal, conventions, clickup = clickupDefault, slack = undefined) {
+export async function executeProposal(
+  proposal,
+  conventions,
+  clickup = clickupDefault,
+  slack = undefined,
+  context = {},
+) {
   const p = proposal.payload;
 
   switch (proposal.type) {
@@ -524,6 +532,51 @@ export async function executeProposal(proposal, conventions, clickup = clickupDe
       return { summary: `Posted in <#${channelId}>${jump}${who}.` };
     }
 
+    case 'dashboard_sync': {
+      // Each change goes to the dashboard's bot endpoint, which re-checks it and logs it as
+      // "<approver> via Slack". The key is the proposal id plus the change's position, so approving a card
+      // twice, or a retry after a timeout, makes each change once.
+      const dashboard = context.dashboard || { runDashboardAction, dashboardConfig };
+      const fullName = context.approverId ? conventions.users[context.approverId]?.name : undefined;
+      // The dashboard's team list uses first names ("Daksh"), so the update's author resolves.
+      const approvedBy = fullName ? fullName.split(/\s+/)[0] : undefined;
+      let made = 0;
+      let already = 0;
+      /** @type {string[]} */
+      const failed = [];
+      for (const [i, change] of (p.changes || []).entries()) {
+        try {
+          const result = await dashboard.runDashboardAction(
+            p.slug,
+            { action: change.action, ...change.fields },
+            { key: `${proposal.id}:${i}`, approvedBy },
+          );
+          if (result.duplicate) already += 1;
+          else made += 1;
+        } catch (e) {
+          failed.push(`${i + 1}. ${/** @type {Error} */ (e).message}`);
+        }
+      }
+      if (made + already === 0) throw new Error(`Nothing was changed on /${p.slug}:\n${failed.join('\n')}`);
+      let where = `/${p.slug}`;
+      try {
+        where = `<${(dashboard.dashboardConfig || dashboardConfig)().baseUrl}/${p.slug}|/${p.slug}>`;
+      } catch {
+        // The link is a convenience; the changes are already made.
+      }
+      return {
+        summary:
+          `${made} change(s) made on ${where}.` +
+          (already
+            ? ` ${already} ${already === 1 ? 'was' : 'were'} already there, so ${already === 1 ? 'it was' : 'they were'} not made again.`
+            : '') +
+          (failed.length ? `\n:warning: ${failed.length} could not be made:\n${failed.join('\n')}` : '') +
+          (p.changes.some((/** @type {any} */ c) => c.action === 'post_update')
+            ? '\nThe update is a draft: publish it from Files & updates when it reads right.'
+            : ''),
+      };
+    }
+
     default:
       throw new Error(`Unknown proposal type "${proposal.type}" — refusing to execute.`);
   }
@@ -540,7 +593,13 @@ export async function executeProposal(proposal, conventions, clickup = clickupDe
  */
 export function canApprove(proposal, userId, conventions) {
   const role = conventions.users[userId]?.role;
-  if (proposal.type === 'scaffold' || proposal.type === 'client_update' || proposal.type === 'client_registration') {
+  if (
+    proposal.type === 'scaffold' ||
+    proposal.type === 'client_update' ||
+    proposal.type === 'client_registration' ||
+    // Status changes and flags show on the client's dashboard straight away.
+    proposal.type === 'dashboard_sync'
+  ) {
     return role === 'lead';
   }
   // Bot bug/feature reports are about the bot itself, not client work, and the

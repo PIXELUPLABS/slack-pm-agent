@@ -29,6 +29,8 @@ MCP auth is OAuth (PKCE + dynamic client registration): the `auth:*` scripts wal
 | `TLDV_API_URL` | Optional override (default `https://pasta.tldv.io/v1alpha1`) |
 | `DOCUMENT_MODEL` | Optional override for PDF reading (default `claude-sonnet-5`, the agent's pinned model) |
 | `MCP_OAUTH_CALLBACK_PORT` | Localhost callback port for `npm run auth:*` (default 8976) |
+| `DASHBOARD_BOT_KEY` | The client dashboard's bot key (its Worker's `BOT_API_KEY`). Without it the daily dashboard sync does not start |
+| `DASHBOARD_URL` | Optional override (default `https://client-dashboard.design-eb6.workers.dev`); https only, or `http://localhost` for local testing |
 | `SLACK_BOT_TOKEN` | Bot token (`xoxb-`) |
 | `SLACK_APP_TOKEN` | App-level token (`xapp-`) for Socket Mode |
 | `SLACK_CLIENT_ID` | OAuth client ID (for `app-oauth.js`) |
@@ -50,6 +52,9 @@ npm run brief -- --daily    # Force the daily brief, even on the weekly review d
 npm run brief -- --weekly --digest   # ...and print the per-channel summaries handed to the reduce call
 npm run brief -- --dm   # ...and DM it to daily_brief.recipient_slack_id
 npm run brief -- --dm U09RKSU0QSX   # preview someone else's brief; "Needs you" stays anchored on the configured recipient
+npm run dashboard-sync:coverage   # Which internal channel feeds which client dashboard? (free)
+npm run dashboard-sync            # Build today's dashboard cards and print them (sends nothing, changes nothing)
+npm run dashboard-sync -- --only reo --dm   # ...one dashboard, and DM the card (a lead still has to approve)
 npm run lint         # Biome lint and format check
 npm run lint:fix     # Auto-fix lint and format issues
 npm run check        # Type check JavaScript with tsc (checkJs)
@@ -83,10 +88,10 @@ npm test             # Run all tests
 | `agent/` | `pixelup.js` (agent + system prompt) and `tools/` (tool factories) |
 | `approvals/` | Proposal store, Block Kit card builder, deterministic executor |
 | `config/` | `conventions.json` (non-derivable conventions + per-client overrides), validated loader/helpers, and `resolver.js` (runtime channel↔client and client→ClickUp resolution, memoized) |
-| `integrations/` | MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`) |
+| `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`) |
 | `scripts/` | `authorize-mcp.js` — one-time interactive OAuth flow (also prints the server's real tool names) |
 | `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` |
-| `schedules/` | Tue/Fri client-update draft scheduler; weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
+| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); Tue/Fri client-update draft scheduler; weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
 | `thread-context/` | `SessionStore` for Claude session IDs |
 
 ### Agent Layer

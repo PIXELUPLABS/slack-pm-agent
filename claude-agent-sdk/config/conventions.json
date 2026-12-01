@@ -302,6 +302,24 @@
       "meeting-transcripts"
     ]
   },
+  "dashboard_sync": {
+    "enabled": true,
+    "recipient_slack_id": "U0760QB4EGZ",
+    "days": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+    "hour": 19,
+    "minute": 0,
+    "timezone": "Asia/Kolkata",
+    "lookback_hours": 24,
+    "projects": {
+      "reo": "C0B6MVBRNQN",
+      "cypen": "cypen-internal",
+      "final": "final-internal",
+      "superserve": "superserve-internal",
+      "ultra": "ultra-internal",
+      "autoresearch": "autoresearch-internal",
+      "shadeform": "shadeform-internal"
+    }
+  },
   "meeting_transcripts": {
     "enabled": true,
     "channel_id": "C096YRP55NV",

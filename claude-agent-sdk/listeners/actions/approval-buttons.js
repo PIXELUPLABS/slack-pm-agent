@@ -48,8 +48,8 @@ export async function handleProposalApprove({ ack, body, client, logger, respond
         response_type: 'ephemeral',
         replace_original: false,
         text:
-          proposal.type === 'scaffold' || proposal.type === 'client_update'
-            ? 'Only leads can approve project scaffolds and client-facing drafts.'
+          proposal.type === 'scaffold' || proposal.type === 'client_update' || proposal.type === 'dashboard_sync'
+            ? 'Only leads can approve project scaffolds, client-facing drafts and dashboard changes.'
             : 'Only the requester or a lead can approve this.',
       });
       return;
@@ -58,7 +58,7 @@ export async function handleProposalApprove({ ack, body, client, logger, respond
     proposalStore.setStatus(proposal.id, 'approved');
     try {
       // `client` (bot Web API) is needed for canvas writes; clickup defaults inside.
-      const result = await executeProposal(proposal, conventions, undefined, client);
+      const result = await executeProposal(proposal, conventions, undefined, client, { approverId: userId });
       proposalStore.setStatus(proposal.id, 'executed');
       await updateCard(
         client,

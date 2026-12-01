@@ -16,7 +16,17 @@ const HEADINGS = {
   pm_agent_issue: ':robot_face: PM Agent bug / idea',
   canvas_update: ':scroll: Channel canvas',
   channel_message: ':speech_balloon: Internal message',
+  dashboard_sync: ':bar_chart: Client dashboard changes',
 };
+
+/**
+ * Escape text for Slack mrkdwn, so words a model wrote can't become a mention, a channel ping or a link.
+ * @param {string} text
+ * @returns {string}
+ */
+export function escapeMrkdwn(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 /**
  * @param {import('./store.js').Proposal} proposal
@@ -138,6 +148,23 @@ function summarizePayload(proposal) {
       if (p.threadTs) lines.push('*Posting:* as a reply in an existing thread');
       lines.push(`*Message:*\n${p.text}`);
       return lines.join('\n');
+    }
+    case 'dashboard_sync': {
+      // Labels are built in code from dashboard data and model text; escape it all, then quote the evidence.
+      const items = (p.changes || []).map(
+        (/** @type {any} */ c, /** @type {number} */ i) =>
+          `${i + 1}. ${escapeMrkdwn(c.label)}\n      _Why:_ ${escapeMrkdwn(c.reason)}`,
+      );
+      const lines = [
+        `*Dashboard:* /${p.slug} (${escapeMrkdwn(p.projectName)}) · *from* <#${p.channelId}>`,
+        ...items,
+        '_Approving makes all of these on the dashboard. Updates land as drafts; new tasks stay hidden from the client._',
+      ];
+      if (p.dropped?.length)
+        lines.push(`_${p.dropped.length} other suggestion(s) were left out because they did not check out._`);
+      // Slack caps a section at 3000 characters.
+      const text = lines.join('\n');
+      return text.length > 2900 ? `${text.slice(0, 2900)}…` : text;
     }
     default:
       return '```' + JSON.stringify(p, null, 2) + '```';

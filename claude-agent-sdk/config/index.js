@@ -48,6 +48,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled: boolean, days: string[], hour: number, minute: number, timezone: string }} client_updates
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
+ * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, string> }} [dashboard_sync] - Daily: each client dashboard (link → its {key}-internal channel, by name or ID) gets one approval card of proposed changes, DMed to recipient_slack_id.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
  */
 
@@ -261,6 +262,62 @@ export function validateConventions(data) {
           crw.ack_emoji.some((/** @type {any} */ v) => typeof v !== 'string'))
       ) {
         problems.push('client_response_watchdog.ack_emoji must be a non-empty array of strings when present');
+      }
+    }
+  }
+
+  if (data.dashboard_sync !== undefined) {
+    const ds = data.dashboard_sync;
+    if (!ds || typeof ds !== 'object') {
+      problems.push('dashboard_sync must be an object when present');
+    } else {
+      if (ds.enabled !== undefined && typeof ds.enabled !== 'boolean') {
+        problems.push('dashboard_sync.enabled must be a boolean when present');
+      }
+      if (ds.recipient_slack_id !== undefined && typeof ds.recipient_slack_id !== 'string') {
+        problems.push('dashboard_sync.recipient_slack_id must be a string when present');
+      }
+      if (ds.enabled === true && !ds.recipient_slack_id) {
+        problems.push('dashboard_sync.recipient_slack_id is required when dashboard_sync.enabled is true');
+      }
+      if (ds.days !== undefined) {
+        if (!Array.isArray(ds.days)) problems.push('dashboard_sync.days must be an array when present');
+        else {
+          for (const day of ds.days) {
+            if (!validDays.includes(day)) problems.push(`dashboard_sync.days contains invalid day "${day}"`);
+          }
+        }
+      }
+      if (ds.hour !== undefined && (!Number.isInteger(ds.hour) || ds.hour < 0 || ds.hour > 23)) {
+        problems.push('dashboard_sync.hour must be a whole number from 0 to 23 when present');
+      }
+      if (ds.minute !== undefined && (!Number.isInteger(ds.minute) || ds.minute < 0 || ds.minute > 59)) {
+        problems.push('dashboard_sync.minute must be a whole number from 0 to 59 when present');
+      }
+      if (ds.timezone !== undefined && typeof ds.timezone !== 'string') {
+        problems.push('dashboard_sync.timezone must be a string when present');
+      }
+      if (
+        ds.lookback_hours !== undefined &&
+        (typeof ds.lookback_hours !== 'number' || !Number.isFinite(ds.lookback_hours) || ds.lookback_hours <= 0)
+      ) {
+        problems.push('dashboard_sync.lookback_hours must be a positive number when present');
+      }
+      if (ds.projects !== undefined) {
+        if (!ds.projects || typeof ds.projects !== 'object' || Array.isArray(ds.projects)) {
+          problems.push('dashboard_sync.projects must be an object of dashboard link → internal channel');
+        } else {
+          for (const [slug, channel] of Object.entries(ds.projects)) {
+            if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+              problems.push(`dashboard_sync.projects has an invalid dashboard link "${slug}"`);
+            }
+            if (typeof channel !== 'string' || !channel.trim()) {
+              problems.push(`dashboard_sync.projects.${slug} must be a channel name or ID`);
+            } else if (/-pixelup$/i.test(channel.trim())) {
+              problems.push(`dashboard_sync.projects.${slug} points at a client-facing channel; use the -internal one`);
+            }
+          }
+        }
       }
     }
   }
