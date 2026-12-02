@@ -109,14 +109,6 @@ describe('dashboard_sync: executing', () => {
 });
 
 describe('dashboard_sync: config', () => {
-  it('refuses a client-facing channel for the cards', () => {
-    const fixture = JSON.parse(readFileSync(new URL('../fixtures/conventions.json', import.meta.url), 'utf8'));
-    assert.throws(
-      () => validateConventions({ ...fixture, dashboard_sync: { enabled: true, channel: 'acme-pixelup' } }),
-      /the cards are for the team/,
-    );
-  });
-
   const base = JSON.parse(readFileSync(new URL('../fixtures/conventions.json', import.meta.url), 'utf8'));
 
   it('accepts a valid section', () => {
@@ -125,16 +117,15 @@ describe('dashboard_sync: config', () => {
         ...base,
         dashboard_sync: {
           enabled: true,
-          channel: 'client-dashboard-updates',
           hour: 19,
           minute: 0,
-          projects: { reo: 'reo-internal' },
+          projects: { reo: { client_channel: 'reodev-pixelup', internal_channel: 'reo-internal' } },
         },
       }),
     );
   });
 
-  it('refuses a client-facing channel, a bad link, a bad time and a missing cards channel', () => {
+  it('refuses a client-facing channel for the card, a bad link and a bad time', () => {
     assert.throws(
       () =>
         validateConventions({
@@ -143,15 +134,17 @@ describe('dashboard_sync: config', () => {
             enabled: true,
             hour: 25,
             days: ['someday'],
-            projects: { reo: 'reo-pixelup', 'Bad Link': 'x-internal' },
+            projects: {
+              reo: { client_channel: 'reodev-pixelup', internal_channel: 'reodev-pixelup' },
+              'Bad Link': { client_channel: 'x-pixelup', internal_channel: 'x-internal' },
+            },
           },
         }),
       (/** @type {Error} */ e) =>
-        /client-facing channel/.test(e.message) &&
+        /internal_channel points at a client-facing channel/.test(e.message) &&
         /invalid dashboard link "Bad Link"/.test(e.message) &&
         /hour must be/.test(e.message) &&
-        /invalid day "someday"/.test(e.message) &&
-        /channel is required/.test(e.message),
+        /invalid day "someday"/.test(e.message),
     );
   });
 });

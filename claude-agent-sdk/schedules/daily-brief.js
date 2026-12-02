@@ -115,7 +115,7 @@ const NOISE_SUBTYPES = new Set([
  * @property {string} name
  * @property {string | null} clientKey
  * @property {boolean} isMember - Bot is in the channel; false means history will fail.
- * @property {'config-internal' | 'internal-allowlist' | 'discovered-internal'} source
+ * @property {'config-internal' | 'internal-allowlist' | 'discovered-internal' | 'client-channel'} source - 'client-channel' is the dashboard sync's read of a {client}-pixelup channel; the brief never uses it.
  */
 
 /**

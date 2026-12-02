@@ -5,7 +5,7 @@ import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { listWorkspaceChannels } from '../schedules/daily-brief.js';
 import {
-  resolvePostChannel,
+  assertTeamChannel,
   runDashboardSync,
   selectProjectChannels,
   syncSettings,
@@ -14,16 +14,16 @@ import {
 /**
  * Run the daily dashboard sync by hand, before trusting the schedule.
  *
- * Dry by default: it reads the channels and dashboards, asks the model, checks the changes and prints
- * the cards. Nothing is sent and nothing changes on any dashboard.
+ * Dry by default: it reads each client channel and dashboard, asks the model, checks the changes and
+ * prints the cards. Nothing is sent and nothing changes on any dashboard.
  *
- *   node scripts/dashboard-sync.js --coverage        # which channel feeds which dashboard? (free: no history, no model)
+ *   node scripts/dashboard-sync.js --coverage        # which channels feed which dashboard? (free: no history, no model)
  *   node scripts/dashboard-sync.js                   # build every card and print it
- *   node scripts/dashboard-sync.js --only reo        # just one dashboard (comma-separate several)
+ *   node scripts/dashboard-sync.js --only ultra      # just one dashboard (comma-separate several)
  *   node scripts/dashboard-sync.js --hours 72        # look further back than lookback_hours
- *   node scripts/dashboard-sync.js --send            # ...and post the cards in dashboard_sync.channel
- *   node scripts/dashboard-sync.js --send some-team-channel   # ...or in another internal channel
+ *   node scripts/dashboard-sync.js --only ultra --send   # ...and post each card in that client's -internal channel
  *
+ * Cards only ever go to the project's internal_channel; nothing is ever posted in a client channel.
  * Even with --send, a dashboard only changes when a lead taps Approve on a card.
  * Needs SLACK_BOT_TOKEN, and for anything but --coverage, ANTHROPIC_API_KEY and DASHBOARD_BOT_KEY.
  */
@@ -56,15 +56,17 @@ if (argv.includes('--coverage')) {
   const { matched, problems } = selectProjectChannels(workspace, settings.projects);
   console.log(
     `Dashboard sync is ${settings.enabled ? 'ON' : 'OFF'}: ${settings.days.length === 7 ? 'every day' : settings.days.join('/')} at ` +
-      `${settings.hour}:${String(settings.minute).padStart(2, '0')} ${settings.timezone}, cards to #${settings.channel.replace(/^#/, '') || '(no channel set)'}.\n`,
+      `${settings.hour}:${String(settings.minute).padStart(2, '0')} ${settings.timezone}.\n` +
+      'Each dashboard reads its client channel; its card goes to its internal channel.\n',
   );
-  try {
-    const target = await resolvePostChannel({ client, conventions, workspace, ref: settings.channel });
-    console.log(`  ✓ cards go to #${target.name}\n`);
-  } catch (e) {
-    console.log(`  ✗ cards: ${/** @type {Error} */ (e).message}\n`);
+  for (const m of matched) {
+    try {
+      await assertTeamChannel({ client, conventions, post: m.post, readChannelId: m.channel.id });
+      console.log(`  ✓ /${m.slug}  reads #${m.channel.name}  →  card in #${m.post.name}`);
+    } catch (e) {
+      console.log(`  ✗ /${m.slug}  ${/** @type {Error} */ (e).message}`);
+    }
   }
-  for (const m of matched) console.log(`  ✓ /${m.slug}  ←  #${m.channel.name}`);
   for (const p of problems) console.log(`  ✗ /${p.slug}  ${p.reason}`);
   if (process.env.DASHBOARD_BOT_KEY) {
     console.log('');
@@ -85,19 +87,25 @@ if (argv.includes('--coverage')) {
 }
 
 const hours = Number(flagValue('--hours'));
-const sendIndex = argv.indexOf('--send');
+const send = argv.includes('--send');
+if (flagValue('--send')) {
+  console.error("--send takes no channel: each card goes to its own project's internal_channel.");
+  process.exit(1);
+}
 const result = await runDashboardSync({
   client,
   conventions,
-  deliver: sendIndex !== -1,
-  deliverTo: flagValue('--send'),
+  deliver: send,
   since: Number.isFinite(hours) && hours > 0 ? new Date(Date.now() - hours * 3600_000).toISOString() : undefined,
   only,
 });
 
 console.log(`Messages since ${result.since}\n`);
 for (const card of result.cards) {
-  console.log(`=== /${card.slug} (from #${card.channel}) — ${card.changes.length} change(s)`);
+  console.log(
+    `=== /${card.slug} (from #${card.channel}, card ${card.sent ? 'sent to' : 'for'} #${card.postedIn}) — ${card.changes.length} change(s)`,
+  );
+  if (card.summary) console.log(`  What happened:\n${card.summary.replace(/^/gm, '    ')}`);
   card.changes.forEach((c, i) => {
     console.log(`  ${i + 1}. ${c.label}`);
     console.log(`     why: ${c.reason}`);
@@ -113,8 +121,11 @@ if (result.failed.length) {
   console.log('Problems:');
   for (const f of result.failed) console.log(`  - ${f.slug}: ${f.reason}`);
 }
+const sent = result.cards.filter((c) => c.sent);
 console.log(
-  result.deliveredTo
-    ? `\nCards sent to ${result.deliveredTo}. Nothing changes until a lead approves.`
+  send
+    ? sent.length
+      ? `\n${sent.length} card(s) sent: ${sent.map((c) => `/${c.slug} → #${c.postedIn}`).join(', ')}. Nothing changes until a lead approves.`
+      : '\nNo cards were sent.'
     : '\nDry run: nothing was sent and no dashboard changed. Add --send to post the cards.',
 );

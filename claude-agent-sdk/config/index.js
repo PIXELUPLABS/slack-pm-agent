@@ -48,7 +48,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled: boolean, days: string[], hour: number, minute: number, timezone: string }} client_updates
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
- * @property {{ enabled?: boolean, channel?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, string> }} [dashboard_sync] - Daily: each client dashboard (link → its {key}-internal channel, by name or ID) gets one approval card of proposed changes, posted in `channel` (an internal team channel, by name or ID).
+ * @property {{ enabled?: boolean, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, { client_channel: string, internal_channel: string }> }} [dashboard_sync] - Daily: each client dashboard reads its client's `{client}-pixelup` channel (`client_channel`) and gets one card, a summary plus proposed changes, posted in its `{key}-internal` channel (`internal_channel`). Each is a name or ID. Never posts in the client channel.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
  */
 
@@ -274,13 +274,8 @@ export function validateConventions(data) {
       if (ds.enabled !== undefined && typeof ds.enabled !== 'boolean') {
         problems.push('dashboard_sync.enabled must be a boolean when present');
       }
-      if (ds.channel !== undefined && typeof ds.channel !== 'string') {
-        problems.push('dashboard_sync.channel must be a channel name or ID when present');
-      } else if (typeof ds.channel === 'string' && /-pixelup$/i.test(ds.channel.trim())) {
-        problems.push('dashboard_sync.channel points at a client-facing channel; the cards are for the team');
-      }
-      if (ds.enabled === true && !ds.channel) {
-        problems.push('dashboard_sync.channel is required when dashboard_sync.enabled is true');
+      if (ds.channel !== undefined) {
+        problems.push("dashboard_sync.channel is no longer used: each project's card goes to its own internal_channel");
       }
       if (ds.days !== undefined) {
         if (!Array.isArray(ds.days)) problems.push('dashboard_sync.days must be an array when present');
@@ -307,16 +302,46 @@ export function validateConventions(data) {
       }
       if (ds.projects !== undefined) {
         if (!ds.projects || typeof ds.projects !== 'object' || Array.isArray(ds.projects)) {
-          problems.push('dashboard_sync.projects must be an object of dashboard link → internal channel');
+          problems.push(
+            'dashboard_sync.projects must be an object of dashboard link → { client_channel, internal_channel }',
+          );
         } else {
-          for (const [slug, channel] of Object.entries(ds.projects)) {
+          // A Slack channel ID (C…/G…); anything else is taken as a channel name.
+          const isId = (/** @type {string} */ s) => /^[CG][A-Z0-9]{8,}$/.test(s);
+          for (const [slug, entry] of Object.entries(ds.projects)) {
             if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
               problems.push(`dashboard_sync.projects has an invalid dashboard link "${slug}"`);
             }
-            if (typeof channel !== 'string' || !channel.trim()) {
-              problems.push(`dashboard_sync.projects.${slug} must be a channel name or ID`);
-            } else if (/-pixelup$/i.test(channel.trim())) {
-              problems.push(`dashboard_sync.projects.${slug} points at a client-facing channel; use the -internal one`);
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+              problems.push(`dashboard_sync.projects.${slug} must be { client_channel, internal_channel }`);
+              continue;
+            }
+            const read = typeof entry.client_channel === 'string' ? entry.client_channel.trim().replace(/^#/, '') : '';
+            const post =
+              typeof entry.internal_channel === 'string' ? entry.internal_channel.trim().replace(/^#/, '') : '';
+            if (!read) {
+              problems.push(`dashboard_sync.projects.${slug}.client_channel must be a channel name or ID`);
+            } else if (!isId(read) && !/-pixelup$/i.test(read)) {
+              problems.push(
+                `dashboard_sync.projects.${slug}.client_channel must be the client's {client}-pixelup channel`,
+              );
+            }
+            if (!post) {
+              problems.push(`dashboard_sync.projects.${slug}.internal_channel must be a channel name or ID`);
+            } else if (/-pixelup$/i.test(post)) {
+              problems.push(
+                `dashboard_sync.projects.${slug}.internal_channel points at a client-facing channel; the card goes to the -internal one`,
+              );
+            } else if (!isId(post) && !/-internal$/i.test(post)) {
+              problems.push(`dashboard_sync.projects.${slug}.internal_channel must be a {client}-internal channel`);
+            }
+            if (read && post && read.toLowerCase() === post.toLowerCase()) {
+              problems.push(`dashboard_sync.projects.${slug} reads and posts in the same channel`);
+            }
+            for (const key of Object.keys(entry)) {
+              if (key !== 'client_channel' && key !== 'internal_channel') {
+                problems.push(`dashboard_sync.projects.${slug} has an unknown setting "${key}"`);
+              }
             }
           }
         }

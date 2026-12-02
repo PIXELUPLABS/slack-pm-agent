@@ -52,9 +52,9 @@ npm run brief -- --daily    # Force the daily brief, even on the weekly review d
 npm run brief -- --weekly --digest   # ...and print the per-channel summaries handed to the reduce call
 npm run brief -- --dm   # ...and DM it to daily_brief.recipient_slack_id
 npm run brief -- --dm U09RKSU0QSX   # preview someone else's brief; "Needs you" stays anchored on the configured recipient
-npm run dashboard-sync:coverage   # Which internal channel feeds which client dashboard? (free)
+npm run dashboard-sync:coverage   # Which client channel feeds each dashboard, and which internal channel gets its card? (free)
 npm run dashboard-sync            # Build today's dashboard cards and print them (sends nothing, changes nothing)
-npm run dashboard-sync -- --only reo --send # ...one dashboard, and post its card in #client-dashboard-updates (a lead still has to approve)
+npm run dashboard-sync -- --only ultra --send # ...one dashboard, and post its card in #ultra-internal (never in the client channel; a lead still has to approve)
 npm run lint         # Biome lint and format check
 npm run lint:fix     # Auto-fix lint and format issues
 npm run check        # Type check JavaScript with tsc (checkJs)

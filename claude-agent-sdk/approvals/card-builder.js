@@ -157,6 +157,7 @@ function summarizePayload(proposal) {
       );
       const lines = [
         `*Dashboard:* /${p.slug} (${escapeMrkdwn(p.projectName)}) · *from* <#${p.channelId}>`,
+        ...(p.summary ? [`*What happened:*\n${escapeMrkdwn(p.summary)}`, '*Proposed dashboard changes:*'] : []),
         ...items,
         '_Approving makes all of these on the dashboard. Updates land as drafts; new tasks stay hidden from the client._',
       ];

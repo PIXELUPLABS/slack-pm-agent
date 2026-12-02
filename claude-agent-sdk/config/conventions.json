@@ -304,20 +304,18 @@
   },
   "dashboard_sync": {
     "enabled": true,
-    "channel": "client-dashboard-updates",
     "days": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
     "hour": 19,
     "minute": 0,
     "timezone": "Asia/Kolkata",
     "lookback_hours": 24,
     "projects": {
-      "reo": "C0B6MVBRNQN",
-      "cypen": "cypen-internal",
-      "final": "final-internal",
-      "superserve": "superserve-internal",
-      "ultra": "ultra-internal",
-      "autoresearch": "autoresearch-internal",
-      "shadeform": "shadeform-internal"
+      "reo": { "client_channel": "reodev-pixelup", "internal_channel": "reo-internal" },
+      "cypen": { "client_channel": "cypen-pixelup", "internal_channel": "cypen-internal" },
+      "ultra": { "client_channel": "ultra-pixelup", "internal_channel": "ultra-internal" },
+      "autoresearch": { "client_channel": "hiloop-pixelup", "internal_channel": "autoresearch-internal" },
+      "pvx": { "client_channel": "pvx-pixelup", "internal_channel": "pvx-internal" },
+      "final": { "client_channel": "final-pixelup", "internal_channel": "final-internal" }
     }
   },
   "meeting_transcripts": {
