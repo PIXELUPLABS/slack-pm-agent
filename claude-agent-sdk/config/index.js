@@ -49,6 +49,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
  * @property {{ enabled?: boolean, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, { client_channel: string, internal_channel: string }> }} [dashboard_sync] - Daily: each client dashboard reads its client's `{client}-pixelup` channel (`client_channel`) and gets one card, a summary plus proposed changes, posted in its `{key}-internal` channel (`internal_channel`). Each is a name or ID. Never posts in the client channel.
+ * @property {{ enabled?: boolean, tldv_channel_id: string, sales_channel_id: string, lookback_days?: number, max_hours_after_call?: number }} [tldv_sales_threads] - Copies each tl;dv call-notes post from `tldv_channel_id` into the thread of the matching PIXELUP Leads "A call was booked" message in `sales_channel_id`. Matched by the lead's name or business in the tl;dv title plus the booked call time; `lookback_days` bounds the #sales history read, `max_hours_after_call` how long after the call the notes may arrive.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
  */
 
@@ -237,6 +238,32 @@ export function validateConventions(data) {
           mt.ignore_title_patterns.some((/** @type {any} */ p) => typeof p !== 'string'))
       ) {
         problems.push('meeting_transcripts.ignore_title_patterns must be an array of strings when present');
+      }
+    }
+  }
+
+  if (data.tldv_sales_threads !== undefined) {
+    const ts = data.tldv_sales_threads;
+    if (!ts || typeof ts !== 'object') {
+      problems.push('tldv_sales_threads must be an object when present');
+    } else {
+      if (ts.enabled !== undefined && typeof ts.enabled !== 'boolean') {
+        problems.push('tldv_sales_threads.enabled must be a boolean when present');
+      }
+      for (const field of ['tldv_channel_id', 'sales_channel_id']) {
+        if (typeof ts[field] !== 'string') problems.push(`tldv_sales_threads.${field} must be a string`);
+      }
+      if (
+        typeof ts.tldv_channel_id === 'string' &&
+        ts.tldv_channel_id !== '' &&
+        ts.tldv_channel_id === ts.sales_channel_id
+      ) {
+        problems.push('tldv_sales_threads.tldv_channel_id and sales_channel_id must be different channels');
+      }
+      for (const field of ['lookback_days', 'max_hours_after_call']) {
+        if (ts[field] !== undefined && !(typeof ts[field] === 'number' && ts[field] > 0 && ts[field] <= 365)) {
+          problems.push(`tldv_sales_threads.${field} must be a number between 0 and 365 when present`);
+        }
       }
     }
   }

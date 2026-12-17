@@ -90,7 +90,7 @@ npm test             # Run all tests
 | `config/` | `conventions.json` (non-derivable conventions + per-client overrides), validated loader/helpers, and `resolver.js` (runtime channel↔client and client→ClickUp resolution, memoized) |
 | `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`) |
 | `scripts/` | `authorize-mcp.js` — one-time interactive OAuth flow (also prints the server's real tool names) |
-| `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` |
+| `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` (`events/tldv-sales-thread.js` copies tl;dv call notes into the matching #sales booking thread) |
 | `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); Tue/Fri client-update draft scheduler; weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
 | `thread-context/` | `SessionStore` for Claude session IDs |
 

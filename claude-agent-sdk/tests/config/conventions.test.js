@@ -118,6 +118,29 @@ describe('validateConventions', () => {
     assert.throws(() => validateConventions(invalid), /standup_channel_id must be a string/);
   });
 
+  it('validates the tl;dv → sales threads block', () => {
+    const valid = /** @type {any} */ (validData());
+    valid.tldv_sales_threads = {
+      enabled: true,
+      tldv_channel_id: 'C0TLDV',
+      sales_channel_id: 'C0SALES',
+      lookback_days: 45,
+    };
+    assert.deepStrictEqual(validateConventions(valid), valid);
+
+    const missing = /** @type {any} */ (validData());
+    missing.tldv_sales_threads = { tldv_channel_id: 'C0TLDV' };
+    assert.throws(() => validateConventions(missing), /tldv_sales_threads\.sales_channel_id must be a string/);
+
+    const same = /** @type {any} */ (validData());
+    same.tldv_sales_threads = { tldv_channel_id: 'C0SAME', sales_channel_id: 'C0SAME' };
+    assert.throws(() => validateConventions(same), /must be different channels/);
+
+    const badWindow = /** @type {any} */ (validData());
+    badWindow.tldv_sales_threads = { tldv_channel_id: 'C0TLDV', sales_channel_id: 'C0SALES', max_hours_after_call: 0 };
+    assert.throws(() => validateConventions(badWindow), /max_hours_after_call must be a number/);
+  });
+
   it('accepts a valid weekly_review block', () => {
     const data = /** @type {any} */ (validData());
     data.daily_brief = {

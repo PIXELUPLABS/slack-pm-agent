@@ -66,5 +66,12 @@
     "standup_channel_id": "C0DAILYUPDATES",
     "internal_email_domains": ["pixelup.in", "pixeluplabs.com", "arjunsharma.co"],
     "ignore_title_patterns": ["standup", "retro", "allhands", "internalsync", "huddle", "teamsync", "leadership"]
+  },
+  "tldv_sales_threads": {
+    "enabled": true,
+    "tldv_channel_id": "C0TLDVNOTES",
+    "sales_channel_id": "C0SALES0001",
+    "lookback_days": 45,
+    "max_hours_after_call": 24
   }
 }

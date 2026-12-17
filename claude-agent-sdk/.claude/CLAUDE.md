@@ -57,6 +57,12 @@ A custom AI PM agent ("Pixelup Bot") living in the Pixelup Labs (design agency) 
    - Test by hand: `npm run dashboard-sync:coverage` (free: which channel feeds which dashboard, and whether each dashboard answers), `npm run dashboard-sync` (dry: prints the cards, sends nothing), `npm run dashboard-sync -- --only ultra --send` (posts the card in #ultra-internal; still nothing changes until a lead approves). `--send` takes no channel.
    - Proposals live in the in-memory store (24h), so a restart before approval drops that day's cards; the next day's run proposes again from fresh messages.
 
+11. **tl;dv call notes → the booking thread in #sales** — when a call booked through the website ends, tl;dv posts its notes in #tldv-channel; `listeners/events/tldv-sales-thread.js` copies that post, as tl;dv wrote it, into the thread of the PIXELUP Leads "📅 A call was booked" message in #sales. Added 2026-12-17. Plain code, no model call, no tl;dv API key (decided: nothing extra to set up).
+   - **Matching, in code, from Slack alone**: the tl;dv title must name the lead (full name, or business name / website), and the booked call time must fall up to `max_hours_after_call` (24h) before the tl;dv post. A first name only ("…Daksh and Isabel") counts within 6h, and never a first name from the team roster. Closest call wins. Anything else — client check-ins, standups, a later call with the same lead — is skipped silently. Checked against six weeks of real posts: all 6 discovery calls matched their booking, all 15 other calls were skipped.
+   - **Copy, not summary**: tl;dv's blocks are re-posted with buttons turned into plain links (a copied button would send clicks to this app), and channel-wide pings stripped. A post Slack refuses as blocks is re-sent as text. If tl;dv edits its post, the copy is updated (`chat.update`); a link preview attaching is not an edit.
+   - **Once only**: each copy carries message metadata (`tldv_notes_forwarded` with the tl;dv ts), and the thread is checked for it before posting, so retries and restarts never double-post.
+   - Posts only in `tldv_sales_threads.sales_channel_id`, re-checked with `canBotPostInChannel` (fail-closed). The bot must be a member of both channels. Config: `tldv_sales_threads` — `enabled`, `tldv_channel_id`, `sales_channel_id`, `lookback_days`, `max_hours_after_call`.
+
 Later phases: sync prep agendas, Fireflies action-item follow-through, timeline watchdog (Phase 2); agency-wide scaffolds, capacity/retainer reports, SOP lookups (Phase 3).
 
 ## Team access

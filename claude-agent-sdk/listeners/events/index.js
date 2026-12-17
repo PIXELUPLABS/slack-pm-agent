@@ -3,6 +3,7 @@ import { handleAppMentioned } from './app-mentioned.js';
 import { handleClientResponseAck, handleClientResponseWatchdog } from './client-response-watchdog.js';
 import { handleMeetingTranscript } from './meeting-transcript.js';
 import { handleMessage } from './message.js';
+import { handleTldvSalesThread } from './tldv-sales-thread.js';
 
 /**
  * Register event listeners with the Bolt app.
@@ -21,6 +22,10 @@ export function register(app) {
   // {key}-pixelup channels for the response watchdog. Read-only tracking, no
   // reply, so it never collides with handleMessage either.
   app.event('message', (eventArgs) => handleClientResponseWatchdog(eventArgs));
+  // Separate message listener: tl;dv call notes → the matching "A call was
+  // booked" thread in #sales. It filters to the configured tl;dv channel and
+  // bot posts only, so it never collides with the listeners above.
+  app.event('message', (eventArgs) => handleTldvSalesThread(eventArgs));
   // A team member reacting (thumbs-up, check mark, …) on the tracked client
   // message acknowledges it the same as a reply — clears the pending entry
   // so the watchdog scheduler never reminds on it.
