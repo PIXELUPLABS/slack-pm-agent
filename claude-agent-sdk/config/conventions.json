@@ -453,6 +453,18 @@
     "minute": 0,
     "lookback_days": 7
   },
+  "onboarding": {
+    "enabled": true,
+    "dry_run": true,
+    "channel": "C0C9CGAKLFR",
+    "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
+    "team": ["U0760QB4EGZ", "U09RKSU0QSX", "U0BGHN9J4QZ"],
+    "welcome_sender": "U0760QB4EGZ",
+    "dashboard_owner": "U0BGHN9J4QZ",
+    "create_dashboard": false,
+    "payments_since": "2026-12-24",
+    "check_minutes": 10
+  },
   "client_sends": {
     "live_clients": [],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],

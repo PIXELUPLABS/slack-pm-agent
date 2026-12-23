@@ -49,6 +49,9 @@ export function conventionsOf(over = {}, progress_updates = undefined) {
   };
 }
 
+/** An error as Slack's client throws it. @param {string} error */
+export const slackError = (error) => Object.assign(new Error(`An API error occurred: ${error}`), { data: { error } });
+
 /** A person's message. @param {string} user @param {string} when @param {string} text @param {any} [extra] */
 export const said = (user, when, text, extra = {}) => ({ type: 'message', user, text, ts: tsOf(ist(when)), ...extra });
 
@@ -125,6 +128,22 @@ export function fakeSlack(messages) {
           response_metadata: { next_cursor: more ? String(from + args.limit) : '' },
         };
       }),
+      create: mock.fn(async (/** @type {any} */ { name, is_private }) => {
+        if (channels.some((c) => c.name === name)) throw slackError('name_taken');
+        const channel = {
+          id: `C0NEW${name.toUpperCase().replace(/[^A-Z0-9]/g, '')}`,
+          name,
+          is_private,
+          is_member: true,
+          creator: BOT,
+          created: Math.floor(clock.now / 1000),
+        };
+        channels.push(channel);
+        store[channel.id] = [];
+        return { ok: true, channel };
+      }),
+      invite: mock.fn(async (/** @type {any} */ _args) => ({ ok: true })),
+      inviteShared: mock.fn(async (/** @type {any} */ _args) => ({ ok: true, invite_id: 'I0INVITE01' })),
       replies: mock.fn(async (/** @type {any} */ args) => ({
         messages: store[args.channel]
           .filter((m) => m.ts === args.ts || m.thread_ts === args.ts)
@@ -159,6 +178,11 @@ export function fakeSlack(messages) {
         throw Object.assign(new Error('already_reacted'), { data: { error: 'already_reacted' } });
       }
       m.reactions.push({ name, users: [BOT] });
+      return { ok: true };
+    }),
+    remove: mock.fn(async (/** @type {any} */ { channel, timestamp, name }) => {
+      const m = store[channel].find((x) => x.ts === timestamp);
+      m.reactions = (m.reactions || []).filter((/** @type {any} */ r) => r.name !== name);
       return { ok: true };
     }),
   };

@@ -1,3 +1,6 @@
+import { onboardingSettings } from '../../approvals/onboarding-record.js';
+import { loadConventions } from '../../config/index.js';
+import { contraStatus, storageWarning } from '../../integrations/contra-signin.js';
 import { buildAppHomeView } from '../views/app-home-builder.js';
 
 const SUGGESTED_PROMPTS = [
@@ -44,7 +47,9 @@ export async function handleAppHomeOpened({ client, event, context, logger }) {
       }
     }
 
-    const view = buildAppHomeView(installUrl, isConnected, context.botUserId);
+    const { enabled, approvers } = onboardingSettings(loadConventions());
+    const onboarding = enabled && approvers.includes(userId) ? { ...contraStatus(), warning: storageWarning() } : null;
+    const view = buildAppHomeView(installUrl, isConnected, context.botUserId, onboarding);
     await client.views.publish({ user_id: userId, view });
   } catch (e) {
     logger.error(`Failed to handle app_home_opened: ${e}`);

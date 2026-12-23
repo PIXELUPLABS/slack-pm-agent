@@ -136,6 +136,10 @@ Everyone can query ("what's on my plate today", "status of X"); answers are scop
 
 - The bot NEVER posts messages in client channels. No tool may do so. The one exception is `sendApprovedDraft`
   (`approvals/client-send.js`): the exact text an allowed person approved, for a client in `client_sends.live_clients`, once.
+- Channels are created and people invited in one place only: `approveOnboarding` (`approvals/onboarding.js`), after an
+  approver taps Approve on a card that is unchanged since they saw it. An existing channel is only used if the card said so.
+- The Contra login can send money. `integrations/contra.js` calls only the reads in `READ_TOOLS`. Never add a tool there
+  that isn't a plain read, and never attach Contra to the agent.
 - Every ClickUp write (create/update) is proposed as structured JSON, shown to the user
   as a Block Kit approval card, and executed by deterministic code ONLY after approval.
   The agent never calls write tools directly.

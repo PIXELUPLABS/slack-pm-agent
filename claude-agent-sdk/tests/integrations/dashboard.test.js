@@ -1,7 +1,12 @@
 import assert from 'node:assert';
 import { describe, it, mock } from 'node:test';
 
-import { dashboardConfig, getDashboardView, runDashboardAction } from '../../integrations/dashboard.js';
+import {
+  createDashboardProject,
+  dashboardConfig,
+  getDashboardView,
+  runDashboardAction,
+} from '../../integrations/dashboard.js';
 
 const env = { DASHBOARD_BOT_KEY: 'k'.repeat(64), DASHBOARD_URL: 'https://dash.example.com/' };
 
@@ -108,5 +113,19 @@ describe('runDashboardAction', () => {
       ),
       /comes from its subtasks/,
     );
+  });
+});
+
+describe('createDashboardProject', () => {
+  const create = (/** @type {any} */ fetch) =>
+    createDashboardProject('zeta', { name: 'Zeta', website: 'zeta.example' }, { key: 'onboarding:1', env, fetch });
+
+  it('says whether the dashboard could', async () => {
+    assert.strictEqual(await create(fakeFetch(201, { ok: true, id: 'abc', duplicate: false })), true);
+    assert.strictEqual(await create(fakeFetch(400, { error: 'unknown action' })), false);
+  });
+
+  it('does not take an outage for a no', async () => {
+    await assert.rejects(create(fakeFetch(503, { error: 'down' })));
   });
 });

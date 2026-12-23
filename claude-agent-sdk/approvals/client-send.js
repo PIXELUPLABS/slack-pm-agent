@@ -38,7 +38,7 @@ import { approversFor, draftBlocks, gapsIn, isLive, loadDraft, sendSettings } fr
 /** Put on the draft, in the team channel, by the one process that sends it. */
 export const LOCK_REACTION = 'outbox_tray';
 /** Slack may have posted the message before it answered with one of these. */
-const UNSURE_ERRORS = new Set(['fatal_error', 'internal_error', 'service_unavailable', 'request_timeout']);
+export const UNSURE_ERRORS = new Set(['fatal_error', 'internal_error', 'service_unavailable', 'request_timeout']);
 const PINGS = /<[@!]|(?:^|\s)@(?:here|channel|everyone)\b/i;
 
 /** Drafts this process is sending right now. @type {Set<string>} */
@@ -116,7 +116,7 @@ export async function findSent({ client, targetId, channelId, rootTs }) {
  * @param {WebClient} client
  * @returns {WebClient}
  */
-function withoutRetries(client) {
+export function withoutRetries(client) {
   return client.token
     ? new WebClient(client.token, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 30_000 })
     : client;

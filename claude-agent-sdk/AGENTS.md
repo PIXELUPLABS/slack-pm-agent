@@ -31,6 +31,11 @@ MCP auth is OAuth (PKCE + dynamic client registration): the `auth:*` scripts wal
 | `MCP_OAUTH_CALLBACK_PORT` | Localhost callback port for `npm run auth:*` (default 8976) |
 | `DASHBOARD_BOT_KEY` | The client dashboard's bot key (its Worker's `BOT_API_KEY`). Without it the daily dashboard sync does not start |
 | `DASHBOARD_URL` | Optional override (default `https://client-dashboard.design-eb6.workers.dev`); https only, or `http://localhost` for local testing |
+| `CONTRA_MCP_URL` | Optional override (default `https://contra.com/mcp`) |
+| `CONTRA_MCP_TOKEN` | Optional static bearer override (skips the Contra sign-in) |
+| `MCP_AUTH_DIR` | Optional folder for the Contra sign-in. Default: `mcp-auth` on the Railway volume, or `data/mcp-auth` without one |
+| `PUBLIC_URL` | Optional; the bot's own https address, for the Contra sign-in link. A Railway domain is found by itself |
+| `WELCOME_ONBOARDING_FORM_URL`, `WELCOME_BRAND_FORM_URL`, `WELCOME_KICKOFF_URL` | Links in the welcome draft for new clients. `{client}` and `{website}` are filled in. A missing one shows as "[add the … link]" |
 | `SLACK_BOT_TOKEN` | Bot token (`xoxb-`) |
 | `SLACK_APP_TOKEN` | App-level token (`xapp-`) for Socket Mode |
 | `SLACK_CLIENT_ID` | OAuth client ID (for `app-oauth.js`) |
@@ -67,6 +72,8 @@ npm run call-recaps -- --as-of "2026-12-19 22:55" --only final # ...as if it wer
 npm run call-recaps -- --send            # ...and post them in the test channel (only while silence_alerts.dry_run is on)
 npm run daily-updates             # Draft today's Mon/Wed/Thu client updates and print them (sends nothing)
 npm run daily-updates -- --only pvx --send # ...one client, and post it in the test channel (only while silence_alerts.dry_run is on)
+npm run auth:contra               # Sign in to Contra on this computer only (the live bot has its own: Home tab → Connect Contra)
+npm run contra:check              # What Contra returns and how the bot reads it (reads only, sends nothing)
 npm run lint         # Biome lint and format check
 npm run lint:fix     # Auto-fix lint and format issues
 npm run check        # Type check JavaScript with tsc (checkJs)
@@ -98,12 +105,12 @@ npm test             # Run all tests
 | Directory | Purpose |
 |-----------|---------|
 | `agent/` | `pixelup.js` (agent + system prompt) and `tools/` (tool factories) |
-| `approvals/` | Proposal store, Block Kit card builder, deterministic executor; client drafts with their versions, buttons and thread replies (`draft-record.js`, `draft-thread.js`), and the only code that posts in a client channel (`client-send.js`) |
+| `approvals/` | Proposal store, Block Kit card builder, deterministic executor; client drafts with their versions, buttons and thread replies (`draft-record.js`, `draft-thread.js`), and the only code that posts in a client channel (`client-send.js`); new client onboarding: the card (`onboarding-record.js`), recognising clients we have (`onboarding-match.js`), the welcome (`onboarding-welcome.js`), and the only code that creates channels or invites people (`onboarding.js`) |
 | `config/` | `conventions.json` (non-derivable conventions + per-client overrides), validated loader/helpers, and `resolver.js` (runtime channel↔client and client→ClickUp resolution, memoized) |
-| `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`) |
+| `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`), Contra: read-only client (`contra.js`), making sense of its answers (`contra-payments.js`), sign-in (`contra-signin.js`) and its two web pages (`signin-server.js`) |
 | `scripts/` | `authorize-mcp.js` — one-time interactive OAuth flow (also prints the server's real tool names) |
 | `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` (`events/tldv-sales-thread.js` copies tl;dv call notes into the matching #sales booking thread) |
-| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); hourly 24-hour silence alert with a drafted client update (`silence-alert.js`, drafting in `agent/silence-draft.js`); main client update drafted every Tuesday and Friday (`progress-updates.js`, drafting in `agent/update-draft.js`); call recaps from Fireflies and tl;dv notes (`call-recaps.js`, client matching in `call-matching.js`, reading in `call-notes.js`, writing in `agent/call-recap.js`); short client update on Mon/Wed/Thu (`daily-updates.js`, writing in `agent/daily-draft.js`); what those share: reading and posting (`draft-pipeline.js`), start times (`due-runs.js`), who owns what and which dates are safe (`agent/work-items.js`, `agent/draft-dates.js`), wording (`agent/draft-rules.js`); older ClickUp-based Tue/Fri drafts (`client-updates.js`, off); weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
+| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); hourly 24-hour silence alert with a drafted client update (`silence-alert.js`, drafting in `agent/silence-draft.js`); main client update drafted every Tuesday and Friday (`progress-updates.js`, drafting in `agent/update-draft.js`); call recaps from Fireflies and tl;dv notes (`call-recaps.js`, client matching in `call-matching.js`, reading in `call-notes.js`, writing in `agent/call-recap.js`); short client update on Mon/Wed/Thu (`daily-updates.js`, writing in `agent/daily-draft.js`); what those share: reading and posting (`draft-pipeline.js`), start times (`due-runs.js`), who owns what and which dates are safe (`agent/work-items.js`, `agent/draft-dates.js`), wording (`agent/draft-rules.js`); watching Contra for client payments (`contra-watch.js`); older ClickUp-based Tue/Fri drafts (`client-updates.js`, off); weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
 | `thread-context/` | `SessionStore` for Claude session IDs |
 
 ### Agent Layer
@@ -120,6 +127,16 @@ The agent is defined in `agent/pixelup.js`:
 ### Approval pipeline
 
 Agent `propose_*` tool → structured JSON in `approvals/store.js` → Block Kit card (`approvals/card-builder.js`) → Approve/Reject buttons (`listeners/actions/approval-buttons.js`, permission-checked against config roles) → `approvals/executor.js` performs the ClickUp write deterministically via `integrations/clickup-mcp.js` (an MCP client calling named create/update tools — no delete calls exist). Client updates execute as a no-op: approval marks the draft ready for a human to send. Two proposal types write to Slack rather than ClickUp — `canvas_update` (channel canvas) and `channel_message` (a plain message in an internal channel, for reminders and heads-ups). Both re-check `canBotPostInChannel` in the executor, and `channel_message` renders its `<@ID>` mentions there from IDs code validated at propose time.
+
+### New client onboarding
+
+`schedules/contra-watch.js` looks at Contra every 10 minutes. A payment from someone new becomes a card; one from a client we have becomes a one-line note. The Home tab's "Set up a new client" makes the same card by hand. An approver edits it, then approves, and `approvals/onboarding.js` does the rest, writing each step to the card as it finishes, so Try again only does what is missing.
+
+- **State is the card.** Its metadata holds everything, and `rev` ties each button to what the person saw. No storage is used except for the Contra sign-in, which needs a Railway volume to survive a deploy.
+- **`onboarding.dry_run`** (on unless exactly `false`): cards go to `silence_alerts.test_channel` and approving creates nothing. When turning it off, set `payments_since` to that day, and make sure the app has `channels:manage`, `groups:write` and `conversations.connect:write`.
+- **Unknowns:** Contra doesn't publish the shape of its answers. A payment that can't be read is reported, never guessed at: run `npm run contra:check` and add the field name in `contra-payments.js`. Its documentation names no tool for projects, so a project counts from its first payment.
+- **Dashboard:** it has no way to create a project yet, so `dashboard_owner` is asked to. `create_dashboard` turns on `createDashboardProject` once it does. The daily sync picks up channel pairs the bot created and starts when the dashboard exists.
+- **Not covered:** ClickUp, and the lists in `silence_alerts`, `progress_updates` and the other client drafts.
 
 ### Conversation Management
 

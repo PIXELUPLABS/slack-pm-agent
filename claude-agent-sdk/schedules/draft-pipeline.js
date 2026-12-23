@@ -66,7 +66,7 @@ const TEAM_CHANNEL_KEYS = new Set(['pixelup', 'design-engineering', 'content']);
 /** @typedef {import('../config/index.js').SilenceClientConfig} SilenceClientConfig */
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
 /** @typedef {{ info: Function, error: Function }} Logger */
-/** @typedef {{ id: string, name: string, isMember: boolean, isShared: boolean }} WorkspaceChannel */
+/** @typedef {{ id: string, name: string, isMember: boolean, isShared: boolean, creator?: string }} WorkspaceChannel */
 
 /**
  * Settings with defaults filled in. Dry run is on unless config says exactly `false`.
@@ -237,6 +237,7 @@ export async function listChannels(client) {
         name: c.name || '',
         isMember: Boolean(c.is_member),
         isShared: Boolean(c.is_ext_shared),
+        creator: c.creator || '',
       });
     }
     cursor = res.response_metadata?.next_cursor || undefined;

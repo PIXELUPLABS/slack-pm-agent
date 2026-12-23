@@ -27,10 +27,12 @@ The bot finds the client's message, drafts the task (title, priority, due date, 
 
 **Client updates & project setup** — the bot drafts Tuesday/Friday client updates and can scaffold a whole project from an engagement doc, but only leads (Arjun, Daksh) can trigger and approve those. Drafts go to an internal channel; a human always sends the final message.
 
+**New clients** — when a new client pays on Contra, the bot posts a card for Arjun and Daksh. They can also start one from the Home tab with **Set up a new client**. Once they approve, the bot creates `#client-internal` and `#client-pixelup`, adds the team, invites the client, and drafts the welcome message in the internal channel. A person sends it.
+
 ## Approvals
 
 - **Task cards** — approved by whoever requested it, or any lead.
-- **Project scaffolds & client update drafts** — leads only.
+- **Project scaffolds, client update drafts & new clients** — leads only.
 - Card looks wrong? **Reject it and rephrase your request** — nothing was written, so there's nothing to undo.
 
 ## Tips

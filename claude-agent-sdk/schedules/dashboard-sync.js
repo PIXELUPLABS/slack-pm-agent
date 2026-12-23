@@ -4,7 +4,7 @@ import { buildApprovalCard, escapeMrkdwn } from '../approvals/card-builder.js';
 import { proposalStore } from '../approvals/store.js';
 import { loadConventions } from '../config/index.js';
 import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
-import { getDashboardView } from '../integrations/dashboard.js';
+import { DashboardError, getDashboardView } from '../integrations/dashboard.js';
 import { shouldRun, zonedParts } from './client-updates.js';
 import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './daily-brief.js';
 
@@ -531,7 +531,7 @@ export function buildSummaryCard({ projectName, slug, channelId, summary, droppe
 
 /**
  * Gather → summarise and propose → check → one card per project in its own internal channel.
- * @param {{ client: import('@slack/web-api').WebClient, logger?: { info: Function, error: Function }, conventions?: import('../config/index.js').Conventions, deliver?: boolean, since?: string, only?: string[], query?: typeof query, getView?: typeof getDashboardView, workspace?: Map<string, WorkspaceChannel> }} args
+ * @param {{ client: import('@slack/web-api').WebClient, logger?: { info: Function, error: Function }, conventions?: import('../config/index.js').Conventions, deliver?: boolean, since?: string, only?: string[], query?: typeof query, getView?: typeof getDashboardView, workspace?: Map<string, WorkspaceChannel>, moreProjects?: () => Promise<Record<string, ProjectChannels>> }} args - `moreProjects`: clients the bot set up itself, besides the ones in config.
  */
 export async function runDashboardSync({
   client,
@@ -543,14 +543,22 @@ export async function runDashboardSync({
   query: queryFn = query,
   getView = getDashboardView,
   workspace,
+  moreProjects,
 }) {
   const conventions = given || loadConventions();
   const settings = syncSettings(conventions);
   const from = since || windowStart(new Date(), settings.lookbackHours);
 
-  const projects = only?.length
-    ? Object.fromEntries(Object.entries(settings.projects).filter(([slug]) => only.includes(slug)))
-    : settings.projects;
+  // Clients the bot set up itself, besides the ones in config. Theirs may not have a dashboard yet.
+  /** @type {Record<string, ProjectChannels>} */
+  let added = {};
+  try {
+    added = (await moreProjects?.()) || {};
+  } catch (e) {
+    logger.error(`Dashboard sync: could not look for newly set up clients: ${/** @type {Error} */ (e).message}`);
+  }
+  const all = { ...added, ...settings.projects };
+  const projects = only?.length ? Object.fromEntries(Object.entries(all).filter(([slug]) => only.includes(slug))) : all;
   const ws = workspace || (await listWorkspaceChannels(client));
   const { matched: candidates, problems } = selectProjectChannels(ws, projects);
 
@@ -663,6 +671,10 @@ export async function runDashboardSync({
       }
       cards.push({ slug, channel: channel.name, postedIn: post.name, summary, changes, dropped, proposalId, sent });
     } catch (e) {
+      if (added[slug] && !settings.projects[slug] && e instanceof DashboardError && e.status === 404) {
+        nothing.push(`${slug} (no dashboard yet)`);
+        continue;
+      }
       failed.push({ slug, reason: /** @type {Error} */ (e).message });
       logger.error(`Dashboard sync failed for ${slug}: ${/** @type {Error} */ (e).message}`);
     }
@@ -675,9 +687,10 @@ export async function runDashboardSync({
  * Start the daily run. Returns null when disabled or not set up, and says why.
  * @param {import('@slack/web-api').WebClient} client
  * @param {{ info: Function, error: Function }} logger
+ * @param {() => Promise<Record<string, ProjectChannels>>} [moreProjects] - Clients the bot set up itself.
  * @returns {NodeJS.Timeout | null}
  */
-export function startDashboardSyncScheduler(client, logger) {
+export function startDashboardSyncScheduler(client, logger, moreProjects) {
   const settings = syncSettings(loadConventions());
   if (!settings.enabled) {
     logger.info('Dashboard sync disabled (dashboard_sync.enabled is not true).');
@@ -695,7 +708,7 @@ export function startDashboardSyncScheduler(client, logger) {
       const parts = zonedParts(new Date(), settings.timezone);
       if (shouldRun(parts, { ...settings, enabled: true }, lastRunKey)) {
         lastRunKey = parts.dateKey;
-        runDashboardSync({ client, logger })
+        runDashboardSync({ client, logger, moreProjects })
           .then((r) =>
             logger.info(
               `Dashboard sync: ${r.cards.length} card(s), ${r.nothing.length} with nothing to change, ${r.failed.length} problem(s).` +

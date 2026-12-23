@@ -1,7 +1,7 @@
 import { getOAuthAccessToken } from './mcp-auth.js';
 
 /**
- * Central config for the external MCP servers (ClickUp and Fireflies).
+ * Central config for the external MCP servers (ClickUp, Fireflies and Contra).
  *
  * Two consumers share this file:
  *  - the agent, which attaches these servers for READ-ONLY tool access
@@ -27,6 +27,17 @@ export const FIREFLIES_MCP = {
   urlEnv: 'FIREFLIES_MCP_URL',
   tokenEnv: 'FIREFLIES_MCP_TOKEN',
   defaultUrl: 'https://api.fireflies.ai/mcp',
+};
+
+/**
+ * Contra. Read by plain code only (integrations/contra.js) and never attached to the agent: this login can
+ * also send money, so nothing but that file's short list of read tools may use it.
+ */
+export const CONTRA_MCP = {
+  key: 'contra',
+  urlEnv: 'CONTRA_MCP_URL',
+  tokenEnv: 'CONTRA_MCP_TOKEN',
+  defaultUrl: 'https://contra.com/mcp',
 };
 
 /**

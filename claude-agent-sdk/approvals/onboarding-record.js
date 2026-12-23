@@ -1,0 +1,473 @@
+import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
+import { isEmail } from '../integrations/contra-payments.js';
+import { findOwnPosts } from '../schedules/draft-pipeline.js';
+import { escapeMrkdwn } from './card-builder.js';
+import { hostOf, squash } from './onboarding-match.js';
+
+/**
+ * A new client being set up, as it is kept in Slack: one card, with everything about it as hidden metadata.
+ *
+ * That card is the only record. A restart or a redeploy loses nothing, and whatever happens next is decided from
+ * the card as Slack shows it at that moment. Every change raises `rev`, and a button only works on the `rev` it was
+ * drawn with, so what gets approved is always what the person saw.
+ *
+ * What is done with it is in `onboarding.js`.
+ */
+
+export const ONBOARDING_EVENT = 'client_onboarding';
+/** How far back a card still says "this client was already set up". After that the channel names say it. */
+export const CARD_LOOKBACK_MS = 60 * 24 * 60 * 60 * 1000;
+/** A run that says it is running after this long was cut off by a restart. */
+export const RUN_LIFE_MS = 10 * 60 * 1000;
+/** `{x}-internal` channels of our own. No client can be called this. */
+const RESERVED = new Set(['pixelup', 'designengineering', 'content', 'team', 'sales']);
+/** Room for "-internal" in Slack's 80 characters. */
+const MAX_KEY = 60;
+
+/** @typedef {import('@slack/web-api').WebClient} WebClient */
+/** @typedef {import('../config/index.js').Conventions} Conventions */
+
+/**
+ * `waiting`: for approval. `existing`: a payment from a client we have, so nothing to do. `running`: being set up.
+ * `partly`: some steps failed and can be tried again. `dismissed`: someone said it isn't a new client.
+ * @typedef {'waiting' | 'existing' | 'running' | 'done' | 'partly' | 'dismissed'} OnboardingStatus
+ *
+ * @typedef {Object} Steps - What is already done. A step that is here is never done twice.
+ * @property {string} [internal] - Channel ID.
+ * @property {string} [client] - Channel ID.
+ * @property {boolean} [team]
+ * @property {'sending' | 'sent' | 'none' | 'unsure'} [invite]
+ * @property {'made' | 'by_hand'} [dashboard]
+ * @property {boolean} [intro] - The first message in the internal channel.
+ * @property {boolean} [welcome] - The welcome draft.
+ *
+ * @typedef {Object} Onboarding
+ * @property {string} id
+ * @property {number} rev
+ * @property {OnboardingStatus} status
+ * @property {string} name
+ * @property {string} website
+ * @property {string} email - The client's contact, who gets the Slack Connect invite.
+ * @property {string} key - `{key}-pixelup`, `{key}-internal` and the dashboard's link.
+ * @property {string[]} designers - Slack user IDs, besides the core team.
+ * @property {string[]} payments - The Contra payments this card covers.
+ * @property {string} title - What was paid for.
+ * @property {number} paid_at
+ * @property {string} payer
+ * @property {string} started_by - Slack user ID, when it was started by hand.
+ * @property {string} note - A warning shown on the card. For `existing`: how we know them.
+ * @property {string} found_internal - The channel that already had this name when the card was drawn, or ''.
+ * @property {string} found_client
+ * @property {string} approved_by
+ * @property {number} approved_at
+ * @property {number} running_since
+ * @property {Steps} steps
+ * @property {string[]} problems
+ * @property {boolean} test - Made while dry_run was on. It never creates anything.
+ *
+ * @typedef {{ channelId: string, ts: string, record: Onboarding }} Card
+ */
+
+// ---- Settings -------------------------------------------------------------------------------------
+
+/**
+ * Settings with defaults filled in. Dry run is on unless config says exactly `false`.
+ * @param {Conventions} conventions
+ */
+export function onboardingSettings(conventions) {
+  const cfg = /** @type {Partial<import('../config/index.js').OnboardingConfig>} */ (conventions.onboarding || {});
+  const dryRun = cfg.dry_run !== false;
+  return {
+    enabled: cfg.enabled === true,
+    dryRun,
+    channel: (dryRun ? conventions.silence_alerts?.test_channel : cfg.channel) || '',
+    approvers: cfg.approvers || [],
+    team: cfg.team || [],
+    welcomeSender: cfg.welcome_sender || cfg.approvers?.[0] || '',
+    dashboardOwner: cfg.dashboard_owner || '',
+    createDashboard: cfg.create_dashboard === true,
+    paymentsSince: Date.parse(`${cfg.payments_since}T00:00:00+05:30`) || Number.POSITIVE_INFINITY,
+    checkMinutes: cfg.check_minutes ?? 10,
+    ownDomains: conventions.meeting_transcripts?.internal_email_domains || [],
+  };
+}
+
+/** @typedef {ReturnType<typeof onboardingSettings>} OnboardingSettings */
+
+/** @param {Partial<Onboarding>} fields @returns {Onboarding} */
+export const newRecord = (fields) => ({
+  id: crypto.randomUUID(),
+  rev: 1,
+  status: 'waiting',
+  name: '',
+  website: '',
+  email: '',
+  key: '',
+  designers: [],
+  payments: [],
+  title: '',
+  paid_at: 0,
+  payer: '',
+  started_by: '',
+  note: '',
+  found_internal: '',
+  found_client: '',
+  approved_by: '',
+  approved_at: 0,
+  running_since: 0,
+  steps: {},
+  problems: [],
+  test: true,
+  ...fields,
+});
+
+/** @param {string} key */
+export const channelNames = (key) => ({ internal: `${key}-internal`, client: `${key}-pixelup` });
+
+/**
+ * What is wrong with what was typed in, by field. Empty when it can be used.
+ * @param {{ name: string, website: string, email: string, key: string }} typed
+ * @param {OnboardingSettings} settings
+ * @returns {Partial<Record<'name' | 'website' | 'email' | 'key', string>>}
+ */
+export function fieldProblems({ name, website, email, key }, settings) {
+  /** @type {Partial<Record<'name' | 'website' | 'email' | 'key', string>>} */
+  const problems = {};
+  if (!name.trim()) problems.name = 'Add the client’s name.';
+  if (website.trim() && !hostOf(website)) problems.website = 'Use a website like acme.com.';
+  if (email.trim() && !isEmail(email.trim())) problems.email = 'Use one email address, like jane@acme.com.';
+  else if (settings.ownDomains.some((d) => email.trim().toLowerCase().endsWith(`@${d}`))) {
+    problems.email = 'That’s one of ours. Use the client’s email.';
+  }
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || key.length > MAX_KEY) {
+    problems.key = 'Use lowercase letters, numbers and dashes.';
+  } else if (/-(?:pixelup|internal)$/.test(key)) problems.key = 'Leave out “-pixelup” and “-internal”. I add those.';
+  else if (RESERVED.has(squash(key))) problems.key = 'That name is taken by one of our own channels.';
+  return problems;
+}
+
+// ---- Reading and writing the card -----------------------------------------------------------------
+
+/**
+ * The record on one of the bot's own cards, or null.
+ * @param {any} m
+ * @param {string} botUserId
+ * @returns {Onboarding | null}
+ */
+function recordOf(m, botUserId) {
+  if (m?.user !== botUserId || m.metadata?.event_type !== ONBOARDING_EVENT) return null;
+  try {
+    return newRecord(JSON.parse(m.metadata.event_payload.data));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A card as Slack has it now.
+ * @param {{ client: WebClient, channelId: string, ts: string, botUserId: string }} args
+ * @returns {Promise<Card | null>}
+ */
+export async function loadCard({ client, channelId, ts, botUserId }) {
+  const res = await client.conversations.history({
+    channel: channelId,
+    latest: ts,
+    oldest: ts,
+    inclusive: true,
+    limit: 1,
+    include_all_metadata: true,
+  });
+  const record = recordOf(
+    (res.messages || []).find((m) => m.ts === ts),
+    botUserId,
+  );
+  return record && { channelId, ts, record };
+}
+
+/**
+ * The cards of the last weeks, newest first.
+ * @param {{ client: WebClient, settings: OnboardingSettings, now?: number }} args
+ * @returns {Promise<Card[]>}
+ */
+export async function recentCards({ client, settings, now = Date.now() }) {
+  if (!settings.channel) return [];
+  const posts = await findOwnPosts({
+    client,
+    channelId: settings.channel,
+    oldestTs: ((now - CARD_LOOKBACK_MS) / 1000).toFixed(6),
+    eventType: ONBOARDING_EVENT,
+    match: (payload) => typeof payload.data === 'string',
+  });
+  return posts
+    .map(({ ts, payload }) => ({ channelId: settings.channel, ts, record: newRecord(JSON.parse(payload.data)) }))
+    .filter(({ record }) => record.test === settings.dryRun)
+    .sort((a, b) => Number(b.ts) - Number(a.ts));
+}
+
+/**
+ * Cards hold a client's email, so they go to the one channel in config, and only while it is ours alone.
+ * @param {{ client: WebClient, conventions: Conventions, channelId: string }} args
+ */
+export async function assertCardChannel({ client, conventions, channelId }) {
+  const settings = onboardingSettings(conventions);
+  const refuse = (/** @type {string} */ why) => new Error(`Refusing to post a new client's card: ${why}`);
+  if (!channelId || channelId !== settings.channel) throw refuse('it is not the onboarding channel');
+  await assertOurs({ client, conventions, channelId });
+}
+
+/**
+ * Throws unless a channel is internal and nobody from outside the workspace is in it, asked of Slack now.
+ * @param {{ client: WebClient, conventions: Conventions, channelId: string, name?: string }} args - `name`: what it must be called.
+ */
+export async function assertOurs({ client, conventions, channelId, name }) {
+  const info = /** @type {any} */ ((await client.conversations.info({ channel: channelId })).channel);
+  const refuse = (/** @type {string} */ why) => new Error(`Refusing to post in #${info?.name || channelId}: ${why}`);
+  if (!info?.name) throw refuse('I could not identify it');
+  if (name && info.name !== name) throw refuse(`it should be called #${name}`);
+  if (classifyChannelName(info.name).kind === 'client-external') throw refuse('it is a client channel');
+  if (info.is_ext_shared || info.is_pending_ext_shared) throw refuse('people outside Pixelup can read it');
+  const guard = await canBotPostInChannel({ client, conventions, channelId });
+  if (!guard.allowed) throw refuse(guard.reason);
+}
+
+/** @param {Onboarding} record */
+const metadata = (record) => ({
+  event_type: ONBOARDING_EVENT,
+  event_payload: { id: record.id, status: record.status, data: JSON.stringify(record) },
+});
+
+/**
+ * @param {{ client: WebClient, conventions: Conventions, record: Onboarding }} args
+ * @returns {Promise<Card>}
+ */
+export async function postCard({ client, conventions, record }) {
+  const settings = onboardingSettings(conventions);
+  await assertCardChannel({ client, conventions, channelId: settings.channel });
+  const { text, blocks } = await drawCard({ client, settings, record });
+  const res = await client.chat.postMessage({
+    channel: settings.channel,
+    text,
+    blocks,
+    link_names: false,
+    unfurl_links: false,
+    unfurl_media: false,
+    metadata: metadata(record),
+  });
+  return { channelId: settings.channel, ts: /** @type {string} */ (res.ts), record };
+}
+
+/**
+ * Change a card. What isn't in `patch` stays.
+ * @param {{ client: WebClient, conventions: Conventions, card: Card, patch: Partial<Onboarding> }} args
+ * @returns {Promise<Card>}
+ */
+export async function saveCard({ client, conventions, card, patch }) {
+  const settings = onboardingSettings(conventions);
+  const record = { ...card.record, ...patch, rev: card.record.rev + 1 };
+  await assertCardChannel({ client, conventions, channelId: card.channelId });
+  const { text, blocks } = await drawCard({ client, settings, record });
+  await client.chat.update({ channel: card.channelId, ts: card.ts, text, blocks, metadata: metadata(record) });
+  return { ...card, record };
+}
+
+// ---- What it looks like ---------------------------------------------------------------------------
+
+/** @param {string} text */
+const section = (text) => ({ type: 'section', expand: true, text: { type: 'mrkdwn', text } });
+/** @param {string} text */
+const small = (text) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
+/** @param {string} action_id @param {string} text @param {Onboarding} record @param {string} [style] */
+const button = (action_id, text, record, style) => ({
+  type: 'button',
+  action_id,
+  value: `${record.id}:${record.rev}`,
+  text: { type: 'plain_text', text },
+  ...(style && { style }),
+});
+
+/** @param {string[]} items */
+const list = (items) => items.join(', ').replace(/, ([^,]*)$/, ' and $1');
+
+/** @param {number} ms */
+const day = (ms) =>
+  new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }).format(ms);
+
+/**
+ * Teammates by first name, as plain text: a card must not ping people before it is approved.
+ * @param {WebClient} client
+ * @param {string[]} ids
+ */
+export async function firstNames(client, ids) {
+  /** @type {string[]} */
+  const names = [];
+  for (const id of ids) {
+    const user = await client.users.info({ user: id }).then(
+      (r) => /** @type {any} */ (r.user),
+      () => null,
+    );
+    const full = user?.profile?.real_name || user?.real_name || user?.name || id;
+    names.push(escapeMrkdwn(String(full).trim().split(/\s+/)[0]));
+  }
+  return names;
+}
+
+/** Why this card can't be approved as it is, or ''. @param {Onboarding} r @param {OnboardingSettings} settings */
+export function notReady(r, settings) {
+  const problems = Object.values(fieldProblems(r, settings));
+  return problems.length ? problems[0] : '';
+}
+
+/** @param {Onboarding} r */
+function origin(r) {
+  if (r.started_by) return `Started by <@${r.started_by}>`;
+  const what = r.title ? `“${escapeMrkdwn(r.title)}”` : 'A payment';
+  const who = r.payer ? ` by ${escapeMrkdwn(r.payer)}` : '';
+  return `${what} was paid on Contra${who}, ${day(r.paid_at)}`;
+}
+
+/** @param {Onboarding} r */
+function stepLines(r) {
+  const { steps } = r;
+  const names = channelNames(r.key);
+  const mark = (/** @type {any} */ ok, /** @type {string} */ text) => `${ok ? ':white_check_mark:' : ':x:'} ${text}`;
+  return [
+    mark(steps.internal, steps.internal ? `Team channel: <#${steps.internal}>` : `Team channel #${names.internal}`),
+    mark(steps.client, steps.client ? `Client channel: <#${steps.client}>` : `Client channel #${names.client}`),
+    mark(steps.team, 'Team invited to both'),
+    steps.invite === 'none'
+      ? ':heavy_minus_sign: No client invite, because there was no email'
+      : mark(steps.invite === 'sent', `Slack Connect invite to ${escapeMrkdwn(r.email)}`),
+    steps.dashboard === 'by_hand'
+      ? ':hourglass_flowing_sand: Dashboard: to be made by hand. The daily sync starts once it exists'
+      : mark(steps.dashboard, 'Dashboard'),
+    mark(steps.welcome, 'Welcome message drafted in the team channel'),
+  ];
+}
+
+/**
+ * @param {{ client: WebClient, settings: OnboardingSettings, record: Onboarding }} args
+ * @returns {Promise<{ text: string, blocks: any[] }>}
+ */
+export async function drawCard({ client, settings, record: r }) {
+  const name = escapeMrkdwn(r.name || 'Name missing');
+  const actions = (/** @type {any[]} */ ...elements) => ({ type: 'actions', elements });
+
+  if (r.status === 'existing') {
+    return {
+      text: `Payment received from ${name}`,
+      blocks: [
+        section(
+          `:moneybag: *Payment received from ${name}*\n${origin(r)}. Nothing to set up: ${escapeMrkdwn(r.note)}.`,
+        ),
+        actions(button('onboarding_edit', 'Set up as a new client', r)),
+      ],
+    };
+  }
+
+  if (r.status === 'dismissed') {
+    return {
+      text: `Not a new client: ${name}`,
+      blocks: [
+        section(`*${name}*: not set up, <@${r.approved_by}> said it isn’t needed.\n${origin(r)}.`),
+        actions(button('onboarding_edit', 'Set up after all', r)),
+      ],
+    };
+  }
+
+  if (r.status === 'waiting') {
+    const names = channelNames(r.key || '…');
+    const blocked = notReady(r, settings);
+    const team = await firstNames(client, [...new Set([...settings.team, ...r.designers])]);
+    const reused = [r.found_internal && `#${names.internal}`, r.found_client && `#${names.client}`].filter(Boolean);
+    const warnings = [
+      r.note && escapeMrkdwn(r.note),
+      reused.length &&
+        `${list(/** @type {string[]} */ (reused))} already ${reused.length > 1 ? 'exist' : 'exists'}. I’d use ${reused.length > 1 ? 'them' : 'it'}, so check ${reused.length > 1 ? 'they belong' : 'it belongs'} to this client.`,
+      !r.designers.length && 'No designers picked yet. Add them with Edit.',
+      !r.email && 'No contact email, so nobody from the client would be invited. Add it with Edit.',
+      blocked && `${blocked} Use Edit.`,
+    ].filter(Boolean);
+    const effect = r.test
+      ? 'This is a test run. Approving shows what I would do, but creates nothing and invites nobody.'
+      : r.email
+        ? `Approving creates the channels and sends a Slack Connect invite to *${escapeMrkdwn(r.email)}*.`
+        : 'Approving creates the channels.';
+    return {
+      text: `New client to set up: ${name}`,
+      blocks: [
+        section(`:wave: *New client: ${name}*\n${origin(r)}.`),
+        {
+          type: 'section',
+          fields: [
+            ['Contact', escapeMrkdwn(r.email) || 'None'],
+            ['Website', escapeMrkdwn(r.website) || 'None'],
+            ['Team channel', `#${names.internal}${r.found_internal ? ' (exists)' : ''}`],
+            ['Client channel', `#${names.client}${r.found_client ? ' (exists)' : ''}`],
+            ['Team', list(team) || 'Nobody'],
+          ].map(([label, value]) => ({ type: 'mrkdwn', text: `*${label}*\n${value}` })),
+        },
+        ...(warnings.length ? [small(warnings.map((w) => `:warning: ${w}`).join('\n'))] : []),
+        section(
+          `${settings.approvers.map((a) => `<@${a}>`).join(' ')} ${blocked ? 'This needs a few details first.' : effect}`,
+        ),
+        actions(
+          ...(blocked ? [] : [button('onboarding_approve', 'Approve and set up', r, 'primary')]),
+          button('onboarding_edit', 'Edit', r),
+          button('onboarding_dismiss', 'Not a new client', r),
+        ),
+      ],
+    };
+  }
+
+  const by = r.approved_by ? ` Approved by <@${r.approved_by}>.` : '';
+  if (r.status === 'running') {
+    return {
+      text: `Setting up ${name}`,
+      blocks: [
+        section(`:hourglass_flowing_sand: *Setting up ${name}…*${by}`),
+        small('Stuck for more than ten minutes? Try again picks up where it stopped.'),
+        actions(button('onboarding_approve', 'Try again', r)),
+      ],
+    };
+  }
+  if (r.test) {
+    const names = channelNames(r.key);
+    return {
+      text: `Test run for ${name}`,
+      blocks: [
+        section(
+          `:test_tube: *Test run for ${name}.*${by} Nothing was created. For real, I would have:\n` +
+            [
+              `${r.found_internal ? 'Used' : 'Created'} #${names.internal} and ${r.found_client ? 'used' : 'created'} #${names.client}`,
+              'Invited the team to both',
+              r.email ? `Sent a Slack Connect invite to ${escapeMrkdwn(r.email)}` : 'Invited nobody from the client',
+              `${settings.createDashboard ? 'Made' : 'Asked for'} the dashboard “${r.key}”`,
+              'Drafted the welcome message, which is in this thread',
+            ]
+              .map((l) => `• ${l}`)
+              .join('\n'),
+        ),
+      ],
+    };
+  }
+  const failed = r.status === 'partly';
+  return {
+    text: failed ? `${name} is only partly set up` : `${name} is set up`,
+    blocks: [
+      section(
+        `${failed ? `:warning: *${name} is only partly set up.*` : `:tada: *${name} is set up.*`}${by}\n${stepLines(r).join('\n')}`,
+      ),
+      ...(r.problems.length
+        ? [
+            section(
+              r.problems
+                .map((p) => `• ${escapeMrkdwn(p)}`)
+                .join('\n')
+                .slice(0, 2900),
+            ),
+          ]
+        : []),
+      ...(failed ? [actions(button('onboarding_approve', 'Try again', r, 'primary'))] : []),
+    ],
+  };
+}

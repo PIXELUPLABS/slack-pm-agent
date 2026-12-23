@@ -39,9 +39,10 @@ export const CATEGORIES = [
  * @param {string | null} [installUrl] - OAuth install URL shown when MCP is disconnected.
  * @param {boolean} [isConnected] - Whether the Slack MCP Server is connected.
  * @param {string | null} [botUserId] - The bot's user ID for dynamic mentions.
+ * @param {{ connected: boolean, account: string, warning: string } | null} [onboarding] - For the people who set up new clients: how Contra is doing.
  * @returns {import('@slack/types').HomeView}
  */
-export function buildAppHomeView(installUrl = null, isConnected = false, botUserId = null) {
+export function buildAppHomeView(installUrl = null, isConnected = false, botUserId = null, onboarding = null) {
   /** @type {import('@slack/types').KnownBlock[]} */
   const blocks = [
     {
@@ -87,6 +88,42 @@ export function buildAppHomeView(installUrl = null, isConnected = false, botUser
     },
     { type: 'divider' },
   ];
+
+  if (onboarding) {
+    const { connected, account, warning } = onboarding;
+    const contra = connected
+      ? `:large_green_circle: Contra is connected${account ? ` as ${account}` : ''}. New clients show up by themselves when they pay.`
+      : ':red_circle: Contra isn’t connected, so new clients have to be started by hand.';
+    blocks.push(
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*New clients*\nI create the channels, invite everyone and draft the welcome, after you approve.\n${contra}`,
+        },
+      },
+      ...(warning
+        ? [
+            /** @type {import('@slack/types').ContextBlock} */ ({
+              type: 'context',
+              elements: [{ type: 'mrkdwn', text: `:warning: ${warning}` }],
+            }),
+          ]
+        : []),
+      {
+        type: 'actions',
+        elements: [
+          { type: 'button', action_id: 'onboarding_start', text: { type: 'plain_text', text: 'Set up a new client' } },
+          {
+            type: 'button',
+            action_id: 'contra_connect',
+            text: { type: 'plain_text', text: connected ? 'Sign in to Contra again' : 'Connect Contra' },
+          },
+        ],
+      },
+      { type: 'divider' },
+    );
+  }
 
   if (isConnected) {
     blocks.push(
