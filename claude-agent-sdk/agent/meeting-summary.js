@@ -5,12 +5,12 @@ import { loadConventions } from '../config/index.js';
 /**
  * Concise internal meeting recap. This is deliberately NOT the full Pixelup
  * agent: it attaches no MCP servers and no tools, runs a single turn, and only
- * transforms the Fireflies transcript text into a short, to-do-focused recap in
+ * transforms a call's notes into a short, to-do-focused recap in
  * the agency voice. It never reads or writes anything — the listener decides
  * where the result goes (an internal channel only, never a client channel).
  */
 
-// Cap what flows into the model — Fireflies notes are long and we only need a
+// Cap what flows into the model — the notes are long and we only need a
 // concise recap. Keeps the run cheap.
 const MAX_NOTES_CHARS = 9000;
 

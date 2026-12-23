@@ -5,8 +5,8 @@ import { datesSaid } from '../agent/work-items.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { canBotPostInChannel, classifyChannelName, isPlaceholderId } from '../config/resolver.js';
 import { getDashboardView } from '../integrations/dashboard.js';
+import { isSubstantiveMessage } from './channel-activity.js';
 import { zonedParts } from './client-updates.js';
-import { isSubstantiveMessage } from './daily-brief.js';
 import { describeDashboard } from './dashboard-sync.js';
 
 /**

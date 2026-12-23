@@ -5,8 +5,8 @@ import { proposalStore } from '../approvals/store.js';
 import { loadConventions } from '../config/index.js';
 import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
 import { getDashboardView } from '../integrations/dashboard.js';
+import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './channel-activity.js';
 import { shouldRun, zonedParts } from './client-updates.js';
-import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './daily-brief.js';
 
 /**
  * Daily dashboard sync: once a day, each client dashboard catches up with what was said in that
@@ -72,7 +72,7 @@ export function syncSettings(conventions) {
 /**
  * @typedef {{ id: string, name: string, isPrivate: boolean, isMember: boolean }} WorkspaceChannel
  * @typedef {{ client_channel: string, internal_channel: string }} ProjectChannels
- * @typedef {{ slug: string, channel: import('./daily-brief.js').BriefChannel, post: { id: string, name: string } }} ProjectMatch
+ * @typedef {{ slug: string, channel: import('./channel-activity.js').ActivityChannel, post: { id: string, name: string } }} ProjectMatch
  */
 
 /**
@@ -141,13 +141,11 @@ export function selectProjectChannels(workspace, projects) {
     }
     matched.push({
       slug,
-      // `source` labels the channel for the shared reader: the client's channel, only ever read.
       channel: {
         id: read.entry.id,
         name: read.entry.name,
         clientKey: readKind.clientKey,
         isMember: true,
-        source: 'client-channel',
       },
       post: { id: post.entry.id, name: post.entry.name },
     });
@@ -471,12 +469,14 @@ export function checkChanges(proposed, view, activity) {
 /**
  * Slack IDs to names, so the model reads "Daksh Aswal" rather than <@U0760QB4EGZ>.
  * @param {import('../config/index.js').Conventions} conventions
+ * @param {string} botUserId - The bot sends approved updates in client channels. Those are our words, not the client's.
  * @returns {string}
  */
-function rosterOf(conventions) {
-  return Object.entries(conventions.users)
-    .map(([id, u]) => `<@${id}> = ${u.name}`)
-    .join('\n');
+function rosterOf(conventions, botUserId) {
+  return [
+    ...Object.entries(conventions.users).map(([id, u]) => `<@${id}> = ${u.name}`),
+    `<@${botUserId}> = the agency's bot, which sends updates the team approved`,
+  ].join('\n');
 }
 
 /**
@@ -551,6 +551,8 @@ export async function runDashboardSync({
   const projects = only?.length
     ? Object.fromEntries(Object.entries(settings.projects).filter(([slug]) => only.includes(slug)))
     : settings.projects;
+  const { user_id: botUserId } = await client.auth.test();
+  if (!botUserId) throw new Error('Slack did not say who the bot is.');
   const ws = workspace || (await listWorkspaceChannels(client));
   const { matched: candidates, problems } = selectProjectChannels(ws, projects);
 
@@ -577,8 +579,6 @@ export async function runDashboardSync({
     client,
     channels: matched.map((m) => m.channel),
     since: from,
-    mode: 'daily',
-    timezone: settings.timezone,
   });
   const activityById = new Map(active.map((a) => [a.id, a]));
   failed.push(
@@ -605,7 +605,7 @@ export async function runDashboardSync({
       const proposed = await proposeChanges({
         view,
         activity: activity.text,
-        roster: rosterOf(conventions),
+        roster: rosterOf(conventions, botUserId),
         conventions,
         channelName: channel.name,
         query: queryFn,

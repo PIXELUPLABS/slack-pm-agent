@@ -278,30 +278,6 @@
     "enabled": true,
     "threshold_hours": 8
   },
-  "daily_brief": {
-    "enabled": true,
-    "recipient_slack_id": "U0760QB4EGZ",
-    "days": ["monday", "tuesday", "wednesday", "thursday", "friday"],
-    "hour": 10,
-    "minute": 57,
-    "timezone": "Asia/Kolkata",
-    "lookback_hours": 24,
-    "monday_lookback_hours": 72,
-    "thread_scan_hours": 168,
-    "weekly_review": {
-      "enabled": true,
-      "day": "monday",
-      "lookback_hours": 168,
-      "thread_scan_hours": 336
-    },
-    "internal_channels": [
-      "pixelup-internal",
-      "motion-design",
-      "pixelup-website",
-      "daily-updates",
-      "meeting-transcripts"
-    ]
-  },
   "dashboard_sync": {
     "enabled": true,
     "days": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
@@ -338,7 +314,8 @@
   },
   "silence_alerts": {
     "enabled": true,
-    "dry_run": true,
+    "dry_run": false,
+    "alert_dry_run": true,
     "test_channel": "C0BH8R0NY1X",
     "test_tags": true,
     "test_clients": ["pvx"],
@@ -454,7 +431,18 @@
     "lookback_days": 7
   },
   "client_sends": {
-    "live_clients": [],
+    "live_clients": [
+      "greptile",
+      "replay",
+      "reo",
+      "autoresearch",
+      "ultra",
+      "cypen",
+      "pvx",
+      "final",
+      "fuse",
+      "shadeform"
+    ],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder_hour": 24,
     "expires_hour": 12
@@ -467,7 +455,7 @@
     "sales_title_words": ["discovery", "intro", "proposal"]
   },
   "meeting_transcripts": {
-    "enabled": true,
+    "enabled": false,
     "channel_id": "C096YRP55NV",
     "standup_channel_id": "C0881HC64Q6",
     "internal_email_domains": ["pixelup.in", "pixeluplabs.com", "arjunsharma.co"],

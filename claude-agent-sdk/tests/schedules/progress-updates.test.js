@@ -504,10 +504,11 @@ describe('progress_updates settings', () => {
     }
   };
 
-  it('accepts the shipped settings, which are on in a dry run', () => {
+  it('accepts the shipped settings, which are on and live', () => {
     const conventions = loadConventions();
     assert.strictEqual(problemsWith(conventions.progress_updates), '');
-    assert.strictEqual(conventions.silence_alerts?.dry_run, true);
+    assert.strictEqual(conventions.progress_updates?.enabled, true);
+    assert.strictEqual(conventions.silence_alerts?.dry_run, false);
   });
 
   it('refuses bad times and days, a missing client list, and settings kept in the wrong place', () => {

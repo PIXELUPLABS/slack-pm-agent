@@ -6,11 +6,7 @@ import { fileURLToPath } from 'node:url';
 process.env.CONVENTIONS_PATH = fileURLToPath(new URL('../fixtures/conventions.json', import.meta.url));
 
 import { resetConventionsCache } from '../../config/index.js';
-import {
-  buildReminderText,
-  checkPendingClientMessages,
-  isDue,
-} from '../../schedules/response-watchdog.js';
+import { buildReminderText, checkPendingClientMessages, isDue } from '../../schedules/response-watchdog.js';
 import { pendingClientMessages } from '../../thread-context/index.js';
 
 const HOUR = 60 * 60 * 1000;

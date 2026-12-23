@@ -464,6 +464,7 @@ describe('runDashboardSync', () => {
   /** @type {Record<string, string>} */
   const names = { CX: 'acme-pixelup', C1: 'acme-internal', CU: 'client-dashboard-updates' };
   const slackClient = (/** @type {any[]} */ messages) => ({
+    auth: { test: mock.fn(async () => ({ user_id: 'U0PIXELBOT' })) },
     conversations: {
       history: mock.fn(async () => ({ messages, has_more: false })),
       replies: mock.fn(async () => ({ messages: [], has_more: false })),
@@ -515,6 +516,23 @@ describe('runDashboardSync', () => {
     assert.strictEqual(proposal?.channelId, 'C1');
     assert.strictEqual(proposal?.payload.channelId, 'CX');
     assert.strictEqual(proposal?.payload.summary, '• Client asked for a darker logo');
+  });
+
+  it('says that the bot is ours, so an approved update it sent is not read as the client’s words', async () => {
+    const client = slackClient([{ ...message('The logo is with you for review.'), user: 'U0PIXELBOT', bot_id: 'B1' }]);
+    const queryFn = mock.fn(fakeQuery(answer));
+    await runDashboardSync({
+      client: /** @type {any} */ (client),
+      conventions,
+      workspace,
+      getView: /** @type {any} */ (async () => viewOf()),
+      query: /** @type {any} */ (queryFn),
+      logger: quietLogger,
+    });
+    const { prompt } = /** @type {any} */ (queryFn.mock.calls[0].arguments[0]);
+    const team = prompt.slice(prompt.indexOf('Who is who'), prompt.indexOf('#acme-pixelup messages'));
+    assert.match(team, /<@U0PIXELBOT> = the agency's bot/);
+    assert.match(prompt, /<@U0PIXELBOT>[^\n]*The logo is with you for review/);
   });
 
   it('with a summary but no changes, posts the summary alone in the internal channel, with no buttons', async () => {

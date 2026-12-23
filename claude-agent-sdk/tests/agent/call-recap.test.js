@@ -2,7 +2,6 @@ import assert from 'node:assert';
 import { describe, it, mock } from 'node:test';
 
 import {
-  findNewPoints,
   layOutClientRecap,
   layOutInternalNotes,
   writeClientRecap,
@@ -204,15 +203,5 @@ describe('the internal notes', () => {
     await writeInternalNotes({ call: CALL, moments, query });
     assert.strictEqual(query.mock.callCount(), 1);
     assert.ok(!query.mock.calls[0].arguments[0].options.systemPrompt.includes('sends its client'));
-  });
-});
-
-describe('notes that come in later', () => {
-  it('gives only what is new', async () => {
-    const args = { clientName: 'Final', earlier: ['a'], later: ['b'] };
-    const some = /** @type {any} */ (modelAnswers({ new: ['Launch is "January"', ''] }));
-    assert.deepStrictEqual(await findNewPoints({ ...args, query: some }), ['Launch is January']);
-    assert.deepStrictEqual(await findNewPoints({ ...args, query: /** @type {any} */ (modelAnswers({ new: [] })) }), []);
-    await assert.rejects(findNewPoints({ ...args, query: /** @type {any} */ (modelAnswers({})) }), /what the second/);
   });
 });

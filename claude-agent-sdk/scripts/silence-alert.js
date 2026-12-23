@@ -3,7 +3,7 @@ import { WebClient } from '@slack/web-api';
 
 import { loadConventions } from '../config/index.js';
 import { silenceSettings } from '../schedules/draft-pipeline.js';
-import { runSilenceCheck, silenceCoverage } from '../schedules/silence-alert.js';
+import { alertConventions, runSilenceCheck, silenceCoverage } from '../schedules/silence-alert.js';
 
 /**
  * Run the 24-hour silence check by hand, before trusting the schedule.
@@ -39,7 +39,7 @@ const only =
 
 const client = new WebClient(token);
 const conventions = loadConventions();
-const settings = silenceSettings(conventions);
+const settings = silenceSettings(alertConventions(conventions));
 
 const unknown = (only || []).filter((key) => !settings.clients[key]);
 if (only && (!only.length || unknown.length)) {
@@ -63,7 +63,9 @@ if (argv.includes('--coverage')) {
 }
 
 if (send && !settings.dryRun) {
-  console.error('--send only works while silence_alerts.dry_run is on. The live alerts come from the schedule.');
+  console.error(
+    '--send only works while silence_alerts.dry_run or alert_dry_run is on. The live alerts come from the schedule.',
+  );
   process.exit(1);
 }
 if (!process.env.ANTHROPIC_API_KEY) {

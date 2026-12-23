@@ -140,47 +140,6 @@ describe('validateConventions', () => {
     badWindow.tldv_sales_threads = { tldv_channel_id: 'C0TLDV', sales_channel_id: 'C0SALES', max_hours_after_call: 0 };
     assert.throws(() => validateConventions(badWindow), /max_hours_after_call must be a number/);
   });
-
-  it('accepts a valid weekly_review block', () => {
-    const data = /** @type {any} */ (validData());
-    data.daily_brief = {
-      enabled: true,
-      recipient_slack_id: 'U0LEAD',
-      days: ['monday', 'tuesday'],
-      weekly_review: { enabled: true, day: 'monday', lookback_hours: 168, thread_scan_hours: 336 },
-    };
-    assert.deepStrictEqual(validateConventions(data), data);
-  });
-
-  it('rejects a weekly_review day the schedule never fires on', () => {
-    const data = /** @type {any} */ (validData());
-    data.daily_brief = {
-      enabled: true,
-      recipient_slack_id: 'U0LEAD',
-      days: ['tuesday', 'wednesday'],
-      weekly_review: { enabled: true, day: 'monday' },
-    };
-    assert.throws(() => validateConventions(data), /is not in daily_brief\.days, so it would never run/);
-  });
-
-  it('rejects a weekly thread scan shorter than the window it briefs on', () => {
-    const data = /** @type {any} */ (validData());
-    data.daily_brief = {
-      recipient_slack_id: 'U0LEAD',
-      weekly_review: { enabled: true, lookback_hours: 168, thread_scan_hours: 24 },
-    };
-    assert.throws(() => validateConventions(data), /thread_scan_hours must be >= its lookback_hours/);
-  });
-
-  it('rejects an invalid weekly_review day and a non-numeric window', () => {
-    const bad = /** @type {any} */ (validData());
-    bad.daily_brief = { weekly_review: { day: 'someday' } };
-    assert.throws(() => validateConventions(bad), /weekly_review\.day is not a valid day/);
-
-    const worse = /** @type {any} */ (validData());
-    worse.daily_brief = { weekly_review: { lookback_hours: -1 } };
-    assert.throws(() => validateConventions(worse), /weekly_review\.lookback_hours must be a non-negative number/);
-  });
 });
 
 describe('daily_updates and client_sends', () => {
@@ -230,9 +189,12 @@ describe('daily_updates and client_sends', () => {
     assert.match(problemsOf({ dry_run: false }), /belongs in silence_alerts/);
   });
 
-  it('ships with nobody live, dry run on, and only the test client', () => {
-    const { client_sends: sends, silence_alerts: alerts } = /** @type {any} */ (loadConventions());
-    assert.deepStrictEqual([sends.live_clients, alerts.dry_run, alerts.test_clients], [[], true, ['pvx']]);
+  it('ships live for every active client, with the silence alerts still in test and Fireflies off', () => {
+    const c = /** @type {any} */ (loadConventions());
+    const active = Object.keys(c.silence_alerts.clients).filter((k) => c.silence_alerts.clients[k].active);
+    assert.deepStrictEqual([...c.client_sends.live_clients].sort(), active.sort());
+    assert.deepStrictEqual([c.silence_alerts.dry_run, c.silence_alerts.alert_dry_run], [false, true]);
+    assert.deepStrictEqual([c.silence_alerts.test_clients, c.meeting_transcripts.enabled], [['pvx'], false]);
   });
 });
 
@@ -262,7 +224,7 @@ describe('call_recaps', () => {
           beta: { ...beta, lead_designer: 'U0DESIGNER', active: true },
         },
       },
-      meeting_transcripts: { channel_id: 'C0FIREFLIE' },
+      tldv_sales_threads: { tldv_channel_id: 'C0TLDVCHAN', sales_channel_id: 'C0SALESCHN' },
       call_recaps: { enabled: true, also_tag: ['U0FOUNDER1'], ...recaps },
     };
   }

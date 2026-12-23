@@ -53,6 +53,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {boolean} [dry_run] - On unless exactly false.
  * @property {string} test_channel
  * @property {string[]} [test_clients] - While dry_run is on, only these clients are handled. Empty: all of them.
+ * @property {boolean} [alert_dry_run] - Keeps only the silence alerts in the test channel, for `test_clients`, while `dry_run` is off.
  * @property {boolean} [test_tags] - Tag people for real in the test channel. Off: names are plain text there.
  * @property {string} [daily_updates_channel]
  * @property {string[]} [pause_dates] - YYYY-MM-DD. No checks that day, and its hours do not count as silence.
@@ -97,7 +98,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @typedef {Object} CallRecapsConfig
  * @property {boolean} [enabled]
  * @property {number} [wait_minutes] - How long after the first notes to wait for the other tool's.
- * @property {number} [late_hours] - How long the other tool's notes may still arrive and be added in the thread.
+ * @property {number} [late_hours] - How long after tl;dv posted a call it can still be recapped, for example after the bot was down.
  * @property {string[]} [also_tag] - Slack user IDs tagged on every recap besides the lead designer.
  * @property {string[]} [sales_title_words] - A tl;dv title with one of these, naming no client, is a sales call.
  */
@@ -112,7 +113,6 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {Record<string, InternalListConfig>} [internal_lists] - Non-client ClickUp lists (e.g. Automation Ideas in Operations) the agent may log to.
  * @property {{ drafts_channel_id: string, conversation_channel_ids?: string[], registration_alert_slack_id?: string }} channels
  * @property {{ enabled: boolean, days: string[], hour: number, minute: number, timezone: string }} client_updates
- * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
  * @property {{ enabled?: boolean, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, { client_channel: string, internal_channel: string }> }} [dashboard_sync] - Daily: each client dashboard reads its client's `{client}-pixelup` channel (`client_channel`) and gets one card, a summary plus proposed changes, posted in its `{key}-internal` channel (`internal_channel`). Each is a name or ID. Never posts in the client channel.
  * @property {SilenceAlertsConfig} [silence_alerts] - When a client channel has had no real message for `silence_hours` counted hours (weekends and `pause_dates` excluded), drafts the client update and posts it in that client's internal channel for the lead designer to send. `dry_run` (on unless exactly false) sends everything to `test_channel` instead, pinging nobody unless `test_tags` is on.
@@ -207,80 +207,6 @@ export function validateConventions(data) {
   if (data.client_updates) {
     for (const day of data.client_updates.days || []) {
       if (!validDays.includes(day)) problems.push(`client_updates.days contains invalid day "${day}"`);
-    }
-  }
-
-  if (data.daily_brief !== undefined) {
-    const db = data.daily_brief;
-    if (!db || typeof db !== 'object') {
-      problems.push('daily_brief must be an object when present');
-    } else {
-      if (db.enabled !== undefined && typeof db.enabled !== 'boolean') {
-        problems.push('daily_brief.enabled must be a boolean when present');
-      }
-      if (db.recipient_slack_id !== undefined && typeof db.recipient_slack_id !== 'string') {
-        problems.push('daily_brief.recipient_slack_id must be a string when present');
-      }
-      if (db.days !== undefined && !Array.isArray(db.days)) {
-        problems.push('daily_brief.days must be an array when present');
-      } else {
-        for (const day of db.days || []) {
-          if (!validDays.includes(day)) problems.push(`daily_brief.days contains invalid day "${day}"`);
-        }
-      }
-      for (const field of ['hour', 'minute', 'lookback_hours', 'monday_lookback_hours', 'thread_scan_hours']) {
-        const value = db[field];
-        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
-          problems.push(`daily_brief.${field} must be a non-negative number when present`);
-        }
-      }
-      if (db.timezone !== undefined && typeof db.timezone !== 'string') {
-        problems.push('daily_brief.timezone must be a string when present');
-      }
-      if (
-        db.internal_channels !== undefined &&
-        (!Array.isArray(db.internal_channels) ||
-          db.internal_channels.some((/** @type {any} */ n) => typeof n !== 'string'))
-      ) {
-        problems.push('daily_brief.internal_channels must be an array of channel-name strings when present');
-      }
-      if (db.weekly_review !== undefined) {
-        const wr = db.weekly_review;
-        if (!wr || typeof wr !== 'object') {
-          problems.push('daily_brief.weekly_review must be an object when present');
-        } else {
-          if (wr.enabled !== undefined && typeof wr.enabled !== 'boolean') {
-            problems.push('daily_brief.weekly_review.enabled must be a boolean when present');
-          }
-          if (wr.day !== undefined && !validDays.includes(wr.day)) {
-            problems.push(`daily_brief.weekly_review.day is not a valid day: "${wr.day}"`);
-          }
-          for (const field of ['lookback_hours', 'thread_scan_hours']) {
-            const value = wr[field];
-            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
-              problems.push(`daily_brief.weekly_review.${field} must be a non-negative number when present`);
-            }
-          }
-          // A review day the schedule never fires on would silently never run.
-          const day = wr.day || 'monday';
-          if (wr.enabled === true && db.days !== undefined && Array.isArray(db.days) && !db.days.includes(day)) {
-            problems.push(`daily_brief.weekly_review.day "${day}" is not in daily_brief.days, so it would never run`);
-          }
-          // The thread scan has to reach further back than the window it briefs on,
-          // or a thread whose parent predates the week is invisible.
-          if (
-            typeof wr.thread_scan_hours === 'number' &&
-            typeof wr.lookback_hours === 'number' &&
-            wr.thread_scan_hours < wr.lookback_hours
-          ) {
-            problems.push('daily_brief.weekly_review.thread_scan_hours must be >= its lookback_hours');
-          }
-        }
-      }
-      // The scheduler needs somewhere to send it; the CLI can be told at run time.
-      if (db.enabled === true && !db.recipient_slack_id) {
-        problems.push('daily_brief.recipient_slack_id is required when daily_brief.enabled is true');
-      }
     }
   }
 
@@ -535,7 +461,7 @@ function silenceAlertProblems(sa, validDays) {
   const isChannel = (/** @type {unknown} */ v) => typeof v === 'string' && /^[CG][A-Z0-9]{8,}$/.test(v);
   const isUser = (/** @type {unknown} */ v) => typeof v === 'string' && /^[UW][A-Z0-9]{8,}$/.test(v);
 
-  for (const field of ['enabled', 'dry_run', 'test_tags']) {
+  for (const field of ['enabled', 'dry_run', 'alert_dry_run', 'test_tags']) {
     if (sa[field] !== undefined && typeof sa[field] !== 'boolean') {
       problems.push(`silence_alerts.${field} must be a boolean when present`);
     }
@@ -790,8 +716,8 @@ function callRecapProblems(cr, data) {
   /** @type {string[]} */
   const problems = [];
   if (!data.silence_alerts) problems.push('call_recaps needs silence_alerts: its clients and dry_run are used');
-  if (!data.meeting_transcripts?.channel_id && !data.tldv_sales_threads?.tldv_channel_id) {
-    problems.push('call_recaps needs meeting_transcripts.channel_id or tldv_sales_threads.tldv_channel_id');
+  if (!data.tldv_sales_threads?.tldv_channel_id) {
+    problems.push('call_recaps needs tldv_sales_threads.tldv_channel_id: the notes come from there');
   }
   if (cr.enabled !== undefined && typeof cr.enabled !== 'boolean') {
     problems.push('call_recaps.enabled must be a boolean when present');

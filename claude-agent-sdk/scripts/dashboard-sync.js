@@ -3,7 +3,7 @@ import { WebClient } from '@slack/web-api';
 
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
-import { listWorkspaceChannels } from '../schedules/daily-brief.js';
+import { listWorkspaceChannels } from '../schedules/channel-activity.js';
 import {
   assertTeamChannel,
   runDashboardSync,
