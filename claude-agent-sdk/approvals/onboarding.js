@@ -425,7 +425,7 @@ function introMessage({ record: r, settings }) {
       ? 'The daily dashboard sync is on. It starts by itself once the dashboard exists.'
       : 'Both channels existed before, so the daily dashboard sync has to be switched on in the bot’s config.',
     `${settings.welcomeSender ? `<@${settings.welcomeSender}> please send` : 'Send'} the message below in <#${steps.client}> once they join. Check it first, then copy it over.`,
-    'ClickUp and the bot’s client updates aren’t part of this. Set them up as before.',
+    'The bot’s client updates and silence alerts aren’t part of this. They need this client added in its config.',
   ].filter(Boolean);
   return (
     `:tada: *${escapeMrkdwn(r.name)}* is a new client, approved by <@${r.approved_by}>.\n` +

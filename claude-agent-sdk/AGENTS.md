@@ -136,7 +136,7 @@ Agent `propose_*` tool → structured JSON in `approvals/store.js` → Block Kit
 - **`onboarding.dry_run`** (on unless exactly `false`): cards go to `silence_alerts.test_channel` and approving creates nothing. When turning it off, set `payments_since` to that day, and make sure the app has `channels:manage`, `groups:write` and `conversations.connect:write`.
 - **Unknowns:** Contra doesn't publish the shape of its answers. A payment that can't be read is reported, never guessed at: run `npm run contra:check` and add the field name in `contra-payments.js`. Its documentation names no tool for projects, so a project counts from its first payment.
 - **Dashboard:** it has no way to create a project yet, so `dashboard_owner` is asked to. `create_dashboard` turns on `createDashboardProject` once it does. The daily sync picks up channel pairs the bot created and starts when the dashboard exists.
-- **Not covered:** ClickUp, and the lists in `silence_alerts`, `progress_updates` and the other client drafts.
+- **Not covered:** the lists in `silence_alerts`, `progress_updates` and the other client drafts.
 
 ### Conversation Management
 
