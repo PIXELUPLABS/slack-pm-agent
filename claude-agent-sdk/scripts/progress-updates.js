@@ -13,7 +13,7 @@ import { runProgressUpdates, runUpdateReminders } from '../schedules/progress-up
  *   node scripts/progress-updates.js                               # today's drafts, for every client
  *   node scripts/progress-updates.js --only cypen,pvx              # just these clients
  *   node scripts/progress-updates.js --as-of "2026-12-22 21:00"    # as if it were then (IST); later messages are ignored
- *   node scripts/progress-updates.js --send                        # ...and post them in the test channel, pinging nobody
+ *   node scripts/progress-updates.js --send                        # ...and post them in the test channel
  *   node scripts/progress-updates.js --reminder --as-of "2026-12-23 00:00"   # the midnight follow-up, for drafts already posted the day before
  *
  * --send works only while silence_alerts.dry_run is on: a manual run never posts in a project's channel.

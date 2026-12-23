@@ -18,6 +18,7 @@ import {
   HISTORY_LIMIT,
   listChannels,
   NIGHT_MS,
+  plainNames,
   postToTeam,
   readDailyUpdates,
   readerFor,
@@ -372,7 +373,7 @@ export async function runProgressUpdates({
       const { who, where } = await addressees({
         cfg,
         channelName: channels.get(cfg.client_channel)?.name || '',
-        dryRun: settings.dryRun,
+        plain: plainNames(settings, postChannel),
         people,
       });
       const missing = inputNeeded(draft.text);
@@ -510,7 +511,7 @@ export async function runUpdateReminders({
       const { who, where } = await addressees({
         cfg,
         channelName: channels.get(cfg.client_channel)?.name || '',
-        dryRun: settings.dryRun,
+        plain: plainNames(settings, postChannel),
         people,
       });
       const todo = thread.payload.kind === 'draft' ? 'check the draft above and send it' : 'write it and send it';

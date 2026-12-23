@@ -159,6 +159,15 @@ describe('who gets a draft', () => {
       assert.match(posts(slack)[0].text, /^@Fahad here's today's update for #acme-pixelup\./);
     }
   });
+
+  it('tags the designer for real in the test channel once test_tags is on', async () => {
+    const slack = workspace();
+    await draftAt(slack, '2026-12-23 21:00', { conventions: conventionsWith({ dry_run: true, test_tags: true }) });
+    const [draft] = posts(slack);
+    assert.strictEqual(draft.channel, TEST_CHANNEL);
+    assert.match(draft.text, /^<@U[A-Z0-9]+> here's today's update for <#C[A-Z0-9]+>\./);
+    assert.ok(!/<[@!]/.test(draft.metadata.event_payload.text), 'the client text never tags anyone');
+  });
 });
 
 describe('what it is written from', () => {

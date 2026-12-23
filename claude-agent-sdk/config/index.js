@@ -53,6 +53,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {boolean} [dry_run] - On unless exactly false.
  * @property {string} test_channel
  * @property {string[]} [test_clients] - While dry_run is on, only these clients are handled. Empty: all of them.
+ * @property {boolean} [test_tags] - Tag people for real in the test channel. Off: names are plain text there.
  * @property {string} [daily_updates_channel]
  * @property {string[]} [pause_dates] - YYYY-MM-DD. No checks that day, and its hours do not count as silence.
  * @property {string[]} [days]
@@ -114,7 +115,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
  * @property {{ enabled?: boolean, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, { client_channel: string, internal_channel: string }> }} [dashboard_sync] - Daily: each client dashboard reads its client's `{client}-pixelup` channel (`client_channel`) and gets one card, a summary plus proposed changes, posted in its `{key}-internal` channel (`internal_channel`). Each is a name or ID. Never posts in the client channel.
- * @property {SilenceAlertsConfig} [silence_alerts] - When a client channel has had no real message for `silence_hours` counted hours (weekends and `pause_dates` excluded), drafts the client update and posts it in that client's internal channel for the lead designer to send. `dry_run` (on unless exactly false) sends everything to `test_channel` instead, pinging nobody.
+ * @property {SilenceAlertsConfig} [silence_alerts] - When a client channel has had no real message for `silence_hours` counted hours (weekends and `pause_dates` excluded), drafts the client update and posts it in that client's internal channel for the lead designer to send. `dry_run` (on unless exactly false) sends everything to `test_channel` instead, pinging nobody unless `test_tags` is on.
  * @property {ProgressUpdatesConfig} [progress_updates] - Drafts the main client update on the configured days and posts it in each client's internal channel, then reminds the lead designer once at `reminder_hour`. Clients, `dry_run`, `test_channel`, `pause_dates` and timezone all come from `silence_alerts`. Not to be confused with `client_updates`, the older ClickUp-based drafts (off).
  * @property {DailyUpdatesConfig} [daily_updates] - Short Monday/Wednesday/Thursday updates, drafted for approval. Clients, `dry_run`, `test_channel` and `pause_dates` come from `silence_alerts`.
  * @property {ClientSendsConfig} [client_sends] - Who may approve daily updates and call recaps, and which clients really get them.
@@ -534,7 +535,7 @@ function silenceAlertProblems(sa, validDays) {
   const isChannel = (/** @type {unknown} */ v) => typeof v === 'string' && /^[CG][A-Z0-9]{8,}$/.test(v);
   const isUser = (/** @type {unknown} */ v) => typeof v === 'string' && /^[UW][A-Z0-9]{8,}$/.test(v);
 
-  for (const field of ['enabled', 'dry_run']) {
+  for (const field of ['enabled', 'dry_run', 'test_tags']) {
     if (sa[field] !== undefined && typeof sa[field] !== 'boolean') {
       problems.push(`silence_alerts.${field} must be a boolean when present`);
     }

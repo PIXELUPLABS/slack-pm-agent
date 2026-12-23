@@ -2,7 +2,14 @@ import { escapeMrkdwn } from '../../approvals/card-builder.js';
 import { isLive, sendSettings } from '../../approvals/draft-record.js';
 import { openDrafts } from '../../approvals/draft-thread.js';
 import { loadConventions } from '../../config/index.js';
-import { addressees, DRAFT_EVENT, findOwnPosts, postToTeam, silenceSettings } from '../../schedules/draft-pipeline.js';
+import {
+  addressees,
+  DRAFT_EVENT,
+  findOwnPosts,
+  plainNames,
+  postToTeam,
+  silenceSettings,
+} from '../../schedules/draft-pipeline.js';
 
 /**
  * A client replied to one of the bot's messages, or tagged it. The bot never answers a client: it posts a link in
@@ -47,8 +54,12 @@ export async function handleClientReplyNotice({ client, context, event, logger }
     });
     if (told.length) return;
     const channelName = (await drafts.channels()).get(cfg.client_channel)?.name || '';
-    const dryRun = channelId === settings.testChannel;
-    const { who, where } = await addressees({ cfg, channelName, dryRun, people: drafts.people });
+    const { who, where } = await addressees({
+      cfg,
+      channelName,
+      plain: plainNames(settings, channelId),
+      people: drafts.people,
+    });
     const { permalink } = await client.chat.getPermalink({ channel: e.channel, message_ts: e.ts });
     const name = escapeMrkdwn((await drafts.people.get(e.user)).name || 'Someone');
     await postToTeam({

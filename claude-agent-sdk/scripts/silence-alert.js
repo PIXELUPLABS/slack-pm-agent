@@ -13,7 +13,7 @@ import { runSilenceCheck, silenceCoverage } from '../schedules/silence-alert.js'
  *   node scripts/silence-alert.js --coverage        # which listed channels is the bot missing from? (free: no history, no model)
  *   node scripts/silence-alert.js                   # check every client and print the alerts and drafts
  *   node scripts/silence-alert.js --only greptile   # just one client (comma-separate several)
- *   node scripts/silence-alert.js --send            # ...and post them in the test channel, pinging nobody
+ *   node scripts/silence-alert.js --send            # ...and post them in the test channel
  *
  * --send works only while silence_alerts.dry_run is on: a manual run never posts in a project's channel.
  * Needs SLACK_BOT_TOKEN, and for anything but --coverage, ANTHROPIC_API_KEY. With DASHBOARD_BOT_KEY it

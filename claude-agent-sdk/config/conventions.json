@@ -340,6 +340,7 @@
     "enabled": true,
     "dry_run": true,
     "test_channel": "C0BH8R0NY1X",
+    "test_tags": true,
     "test_clients": ["pvx"],
     "daily_updates_channel": "C0881HC64Q6",
     "pause_dates": [],

@@ -13,7 +13,7 @@ import { silenceSettings } from '../schedules/draft-pipeline.js';
  *   node scripts/daily-updates.js                               # today's drafts, for every client that is on
  *   node scripts/daily-updates.js --only pvx                    # just these clients
  *   node scripts/daily-updates.js --as-of "2026-12-21 21:00"    # as if it were then (IST); later messages are ignored
- *   node scripts/daily-updates.js --only pvx --send             # ...and post the draft in the test channel, pinging nobody
+ *   node scripts/daily-updates.js --only pvx --send             # ...and post the draft in the test channel
  *
  * --send works only while silence_alerts.dry_run is on. The buttons and replies on what it posts are handled by the
  * running bot, so they do nothing until this code runs there. Needs SLACK_BOT_TOKEN and ANTHROPIC_API_KEY. Never

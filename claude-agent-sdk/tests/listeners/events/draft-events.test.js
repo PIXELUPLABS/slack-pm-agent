@@ -54,7 +54,7 @@ describe('a client talking to the bot', () => {
     assert.strictEqual(notice.channel, alerts.test_channel);
     assert.match(
       notice.text,
-      /^@Kashish Sam Lee tagged me in #pvx-pixelup: <https:\/\/slack\.example\/p[\d.]+\|see it>/,
+      /^<@U09RW8P7M9T> Sam Lee tagged me in <#C0CGMU0Q1NJ>: <https:\/\/slack\.example\/p[\d.]+\|see it>/,
     );
   });
 

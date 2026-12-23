@@ -131,6 +131,15 @@ describe('recapping a call', () => {
     assert.ok(posts(slack).every((p) => !/<[@#!]/.test(p.text)));
   });
 
+  it('tags people for real in the test channel once test_tags is on', async () => {
+    const slack = workspace({ fireflies: CHECK_IN });
+    await sweep(slack, '2026-12-19 22:53', { conventions: conventionsWith({ dry_run: true, test_tags: true }) });
+    const [notes, recap] = posts(slack);
+    assert.ok(posts(slack).every((p) => p.channel === TEST_CHANNEL));
+    assert.match(notes.text, /^<@U[A-Z0-9]+> <@U[A-Z0-9]+> Notes from today's Acme call\./);
+    assert.ok(!/<[@!]/.test(recap.metadata.event_payload.text), 'the client text never tags anyone');
+  });
+
   it('puts the client recap up for the lead designer’s approval once the client is live', async () => {
     const slack = workspace({ fireflies: CHECK_IN });
     const conventions = { ...conventionsWith(), client_sends: { live_clients: ['acme'] } };

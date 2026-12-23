@@ -13,6 +13,7 @@ import {
   clientNames,
   DAY_MS,
   findOwnPosts,
+  plainNames,
   postToTeam,
   RECAP_EVENT,
   readerFor,
@@ -162,7 +163,7 @@ export async function runCallRecaps({
     const { where } = await addressees({
       cfg,
       channelName: channels.get(cfg.client_channel)?.name || '',
-      dryRun: channelId === settings.testChannel,
+      plain: plainNames(settings, channelId),
       people,
     });
     const lead = `Client recap for ${where}.`;
@@ -277,11 +278,12 @@ export async function runCallRecaps({
         writeInternalNotes({ call: material, moments, query: queryFn }),
         writeClientRecap({ call: material, voice, otherNames, query: queryFn }),
       ]);
-      const { who } = await addressees({ cfg, channelName: '', dryRun: settings.dryRun, people });
+      const plain = plainNames(settings, postChannel);
+      const { who } = await addressees({ cfg, channelName: '', plain, people });
       /** @type {string[]} */
       const tags = [who];
       for (const user of recaps.alsoTag.filter((u) => u !== cfg.lead_designer)) {
-        tags.push(settings.dryRun ? `@${escapeMrkdwn((await people.get(user)).first || user)}` : `<@${user}>`);
+        tags.push(plain ? `@${escapeMrkdwn((await people.get(user)).first || user)}` : `<@${user}>`);
       }
       const intro = recap.text
         ? approvable(key)

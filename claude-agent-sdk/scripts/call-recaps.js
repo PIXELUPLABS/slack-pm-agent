@@ -14,7 +14,7 @@ import { silenceSettings } from '../schedules/draft-pipeline.js';
  *   node scripts/call-recaps.js                                 # every client call since yesterday
  *   node scripts/call-recaps.js --as-of "2026-12-19 23:00"      # as if it were then (IST); later messages are ignored
  *   node scripts/call-recaps.js --only final                    # just these clients
- *   node scripts/call-recaps.js --send                          # ...and post them in the test channel, pinging nobody
+ *   node scripts/call-recaps.js --send                          # ...and post them in the test channel
  *
  * --send works only while silence_alerts.dry_run is on: a manual run never posts in a project's channel.
  * Needs SLACK_BOT_TOKEN and ANTHROPIC_API_KEY. Never put the live bot's SLACK_APP_TOKEN in a local .env.

@@ -11,6 +11,7 @@ import {
   DRAFT_EVENT,
   findOwnPosts,
   listChannels,
+  plainNames,
   postToTeam,
   RECAP_EVENT,
   silenceSettings,
@@ -109,17 +110,17 @@ function inTurn(rootTs, work) {
 /** @param {string[]} items */
 const listed = (items) => items.join(', ').replace(/, ([^,]*)$/, ' and $1');
 
-/** How the client's channel is named: in the test channel as plain text. @param {Drafts} d @param {string} key @param {string} channelId */
+/** How the client's channel is named: linked, or as plain text. @param {Drafts} d @param {string} key @param {string} channelId */
 async function whereOf(d, key, channelId) {
   const cfg = d.settings.clients[key];
-  if (channelId !== d.settings.testChannel) return `<#${cfg.client_channel}>`;
+  if (!plainNames(d.settings, channelId)) return `<#${cfg.client_channel}>`;
   return `#${(await d.channels()).get(cfg.client_channel)?.name || cfg.name}`;
 }
 
-/** The lead designer: tagged, but in the test channel only named. @param {Drafts} d @param {string} key @param {string} channelId */
+/** The lead designer: tagged, or only named. @param {Drafts} d @param {string} key @param {string} channelId */
 async function designerOf(d, key, channelId) {
   const { lead_designer: id } = d.settings.clients[key];
-  if (channelId !== d.settings.testChannel) return `<@${id}>`;
+  if (!plainNames(d.settings, channelId)) return `<@${id}>`;
   return `@${escapeMrkdwn((await d.people.get(id)).first || id)}`;
 }
 

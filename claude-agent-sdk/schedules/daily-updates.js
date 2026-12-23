@@ -17,6 +17,7 @@ import {
   dayStart,
   findOwnPosts,
   NIGHT_MS,
+  plainNames,
   readDailyUpdates,
   readerFor,
   silenceSettings,
@@ -229,7 +230,7 @@ export async function runDailyUpdates({
       const { who, where } = await addressees({
         cfg,
         channelName: channels.get(cfg.client_channel)?.name || '',
-        dryRun: channelId === settings.testChannel,
+        plain: plainNames(settings, channelId),
         people,
       });
       const lead = written.text

@@ -80,6 +80,7 @@ export function silenceSettings(conventions) {
     enabled: cfg.enabled === true,
     dryRun,
     testChannel: cfg.test_channel || '',
+    testTags: cfg.test_tags === true,
     dailyUpdatesChannel: cfg.daily_updates_channel || '',
     pauseDates: new Set(cfg.pause_dates || []),
     days: cfg.days || ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
@@ -431,13 +432,20 @@ export async function updateTeamPost({
 }
 
 /**
- * The lead designer and the client channel as a message names them. In a dry run both are plain text, so
- * nobody is pinged.
- * @param {{ cfg: SilenceClientConfig, channelName: string, dryRun: boolean, people: People }} args
+ * Whether a message in this channel names people as plain text, so nobody is pinged: in the test channel, unless
+ * `test_tags` is on.
+ * @param {SilenceSettings} settings
+ * @param {string} channelId - Where it is posted.
+ */
+export const plainNames = (settings, channelId) => channelId === settings.testChannel && !settings.testTags;
+
+/**
+ * The lead designer and the client channel as a message names them: tagged, or as plain text (`plainNames`).
+ * @param {{ cfg: SilenceClientConfig, channelName: string, plain: boolean, people: People }} args
  * @returns {Promise<{ who: string, where: string }>}
  */
-export async function addressees({ cfg, channelName, dryRun, people }) {
-  if (!dryRun) return { who: `<@${cfg.lead_designer}>`, where: `<#${cfg.client_channel}>` };
+export async function addressees({ cfg, channelName, plain, people }) {
+  if (!plain) return { who: `<@${cfg.lead_designer}>`, where: `<#${cfg.client_channel}>` };
   const designer = await people.get(cfg.lead_designer);
   return { who: `@${escapeMrkdwn(designer.first || cfg.lead_designer)}`, where: `#${channelName || cfg.name}` };
 }

@@ -19,6 +19,7 @@ import {
   findOwnPosts,
   HISTORY_LIMIT,
   listChannels,
+  plainNames,
   postToTeam,
   readDailyUpdates,
   readerFor,
@@ -402,7 +403,7 @@ export async function runSilenceCheck({
         channelName: channels.get(cfg.client_channel)?.name || cfg.name,
         problems: draft.problems,
         missing: inputNeeded(draft.text),
-        dryRun: settings.dryRun,
+        plain: plainNames(settings, postChannel),
         people,
       });
       const entry = {
@@ -451,7 +452,7 @@ export async function runSilenceCheck({
 
 /**
  * The first message. In a dry run people and channels are plain text, so nobody is pinged.
- * @param {{ client: WebClient, cfg: SilenceClientConfig, hours: number, waitingOn: any | null, waitingName: string, channelName: string, problems: string[], missing: string, dryRun: boolean, people: People }} args - `missing`: what the designer has to fill in, in words.
+ * @param {{ client: WebClient, cfg: SilenceClientConfig, hours: number, waitingOn: any | null, waitingName: string, channelName: string, problems: string[], missing: string, plain: boolean, people: People }} args - `missing`: what the designer has to fill in, in words.
  * @returns {Promise<string>}
  */
 async function alertText({
@@ -463,10 +464,10 @@ async function alertText({
   channelName,
   problems,
   missing,
-  dryRun,
+  plain,
   people,
 }) {
-  const { who, where } = await addressees({ cfg, channelName, dryRun, people });
+  const { who, where } = await addressees({ cfg, channelName, plain, people });
   let waiting = '';
   if (waitingOn) {
     let link = '';

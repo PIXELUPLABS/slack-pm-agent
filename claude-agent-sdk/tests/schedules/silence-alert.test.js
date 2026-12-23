@@ -246,6 +246,15 @@ describe('what is posted', () => {
     for (const p of posts(slack)) assert.ok(!/<[@!#]/.test(p.text), p.text);
   });
 
+  it('dry run with test_tags: still only the test channel, but people are tagged', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    await checkAt(slack, '2026-12-22 13:00', { conventions: conventionsOf({ dry_run: true, test_tags: true }) });
+    const [alert, draft] = posts(slack);
+    assert.ok(posts(slack).every((/** @type {any} */ p) => p.channel === TEST_CHANNEL));
+    assert.match(alert.text, /^<@U[A-Z0-9]+> <#C[A-Z0-9]+> has been silent for 25 hours\./);
+    assert.ok(!/<[@!]/.test(draft.text), 'the draft never tags anyone');
+  });
+
   it('says so, with a link, when the client is waiting on us', async () => {
     const question = said(CONTACT, '2026-12-21 12:30', 'Can you send the logo files?');
     const thanks = said(CONTACT, '2026-12-21 12:31', 'Thanks!');
@@ -488,8 +497,9 @@ describe('setup', () => {
     assert.match(
       problemsWith((sa) => {
         sa.dry_run = 'no';
+        sa.test_tags = 'yes';
       }),
-      /dry_run must be a boolean/,
+      /dry_run must be a boolean[\s\S]*test_tags must be a boolean/,
     );
     assert.match(
       problemsWith((sa) => {

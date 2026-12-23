@@ -175,6 +175,15 @@ describe('posting the drafts', () => {
     assert.ok(posts(slack).every((/** @type {any} */ p) => !/<[@#!]/.test(p.text)));
   });
 
+  it('tags the designer for real in the test channel once test_tags is on', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: [FRIDAY_UPDATE] });
+    const conventions = conventionsOf({ dry_run: true, test_tags: true }, ON);
+    await draftAt(slack, '2026-12-22 21:00', { conventions });
+    assert.ok(posts(slack).every((/** @type {any} */ p) => p.channel === TEST_CHANNEL));
+    assert.match(posts(slack)[0].text, /^<@U[A-Z0-9]+> Tuesday update for <#C[A-Z0-9]+> is ready\./);
+    assert.ok(!/<[@!]/.test(posts(slack)[1].text), 'the draft never tags anyone');
+  });
+
   it('posts once a day, whatever restarts in between', async () => {
     const slack = fakeSlack({ [CLIENT_CHANNEL]: [FRIDAY_UPDATE] });
     await draftAt(slack, '2026-12-22 21:00');
