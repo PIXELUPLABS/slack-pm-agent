@@ -65,10 +65,11 @@ if (send && !settings.dryRun) {
 
 const result = await runCallRecaps({ client: new WebClient(token), conventions, deliver: send, only, asOf });
 for (const r of result.recaps) {
-  console.log(`=== ${r.name}: "${r.title}", from ${r.tools.join(' + ')}${r.sent ? ' (posted)' : ''}`);
+  console.log(`=== ${r.name}: "${r.title}"${r.sent ? ' (posted)' : ''}`);
   console.log(`${r.notes}\n\n--- client recap\n${r.recap || `(none: ${r.problems.join(', and ')})`}\n`);
 }
-for (const l of result.late) console.log(`=== ${l.key}, added in the thread\n${l.text}\n`);
+for (const r of result.short)
+  console.log(`=== ${r.name}, short: "${r.title}"${r.sent ? ' (posted)' : ''}\n${r.text}\n`);
 for (const u of result.unmatched)
   console.log(`=== Not matched to a client: "${u.title}"${u.sent ? ' (posted)' : ''}\n`);
 for (const [label, list] of /** @type {const} */ ([

@@ -8,17 +8,19 @@ import { handleDraftReply } from '../../../listeners/events/draft-replies.js';
 import { DAILY_EVENT } from '../../../schedules/draft-pipeline.js';
 import { BOT, fakeSlack, ist, said, TEAM } from '../../fixtures/fake-slack.js';
 
-// These run on the real config: dry run on, and only the test clients.
+// These run on the real config: live for every client.
 const { silence_alerts: alerts } = /** @type {any} */ (loadConventions());
-const { pvx, reo } = alerts.clients;
+const { pvx } = alerts.clients;
+const UNLISTED = 'C0NOTLISTED';
 const PERSON = 'U0PVXPERSN';
 const quiet = /** @type {any} */ ({ info() {}, error: mock.fn() });
 
 function workspace() {
-  const slack = fakeSlack({ [pvx.client_channel]: [], [reo.client_channel]: [], [alerts.test_channel]: [] });
+  const slack = fakeSlack({ [pvx.client_channel]: [], [pvx.internal_channel]: [], [alerts.test_channel]: [] });
   slack.channels.push(
     { id: pvx.client_channel, name: 'pvx-pixelup', is_member: true },
-    { id: reo.client_channel, name: 'reo-pixelup', is_member: true },
+    { id: pvx.internal_channel, name: 'pvx-internal', is_member: true },
+    { id: UNLISTED, name: 'other-pixelup', is_member: true },
     { id: alerts.test_channel, name: 'pixelup-bot', is_member: true },
   );
   slack.users[PERSON] = { id: PERSON, team_id: 'T0PVXINC01', is_stranger: true, profile: { real_name: 'Sam Lee' } };
@@ -51,7 +53,7 @@ describe('a client talking to the bot', () => {
     await handleClientReplyNotice(args(slack, tag()));
     const [notice, ...rest] = posts(slack);
     assert.strictEqual(rest.length, 0);
-    assert.strictEqual(notice.channel, alerts.test_channel);
+    assert.strictEqual(notice.channel, pvx.internal_channel);
     assert.match(
       notice.text,
       /^<@U09RW8P7M9T> Sam Lee tagged me in <#C0CGMU0Q1NJ>: <https:\/\/slack\.example\/p[\d.]+\|see it>/,
@@ -65,14 +67,14 @@ describe('a client talking to the bot', () => {
     assert.match(posts(slack)[0].text, /Sam Lee replied to my message/);
   });
 
-  it('ignores other messages, other threads, teammates, and clients kept out of the test', async () => {
+  it('ignores other messages, other threads, teammates, and channels that are not a listed client’s', async () => {
     const slack = workspace();
     for (const over of [
       { text: 'hello team' },
       { text: 'sure', thread_ts: '1.0', parent_user_id: PERSON },
       { user: pvx.lead_designer },
       { bot_id: 'B1' },
-      { channel: reo.client_channel },
+      { channel: UNLISTED },
     ]) {
       await handleClientReplyNotice(args(slack, tag(over)));
     }

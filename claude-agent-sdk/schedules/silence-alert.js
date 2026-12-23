@@ -235,6 +235,17 @@ export async function silenceCoverage({ client, conventions = loadConventions(),
 }
 
 /**
+ * The settings the alerts run with. They share `dry_run` and the client list with the client updates and the call
+ * recaps, and `alert_dry_run` keeps the alerts alone in the test channel while those are live.
+ * @param {Conventions} conventions
+ * @returns {Conventions}
+ */
+export function alertConventions(conventions) {
+  const sa = conventions.silence_alerts;
+  return sa?.alert_dry_run ? { ...conventions, silence_alerts: { ...sa, dry_run: true } } : conventions;
+}
+
+/**
  * @typedef {Object} SilenceAlert
  * @property {string} key
  * @property {string} name
@@ -255,7 +266,7 @@ export async function silenceCoverage({ client, conventions = loadConventions(),
 export async function runSilenceCheck({
   client,
   logger = console,
-  conventions = loadConventions(),
+  conventions: given = loadConventions(),
   deliver = true,
   only,
   now = Date.now,
@@ -263,6 +274,7 @@ export async function runSilenceCheck({
   getView = getDashboardView,
   classify = classifyClientMessage,
 }) {
+  const conventions = alertConventions(given);
   const settings = silenceSettings(conventions);
   const thresholdMs = settings.silenceHours * HOUR_MS;
   const updates = updateSettings(conventions);
@@ -495,7 +507,7 @@ async function alertText({
  * @returns {NodeJS.Timeout | null}
  */
 export function startSilenceAlertScheduler(client, logger) {
-  const settings = silenceSettings(loadConventions());
+  const settings = silenceSettings(alertConventions(loadConventions()));
   if (!settings.enabled) {
     logger.info('Silence alerts disabled (silence_alerts.enabled is not true).');
     return null;

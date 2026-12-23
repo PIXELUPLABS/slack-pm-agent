@@ -9,6 +9,7 @@ import {
   silenceSettings,
 } from '../../schedules/draft-pipeline.js';
 import {
+  alertConventions,
   countedMs,
   dueCheck,
   resetSilenceAlertMemory,
@@ -246,6 +247,20 @@ describe('what is posted', () => {
     for (const p of posts(slack)) assert.ok(!/<[@!#]/.test(p.text), p.text);
   });
 
+  it('stays in the test channel, for the test clients, while the updates and recaps are live', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    await checkAt(slack, '2026-12-22 13:00', { conventions: conventionsOf({ alert_dry_run: true }) });
+    assert.deepStrictEqual(
+      posts(slack).map((/** @type {any} */ p) => p.channel),
+      [TEST_CHANNEL, TEST_CHANNEL],
+    );
+    resetSilenceAlertMemory();
+    const other = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const conventions = conventionsOf({ alert_dry_run: true, test_clients: ['someone'] });
+    assert.strictEqual((await checkAt(other, '2026-12-22 13:00', { conventions })).alerts.length, 0);
+    assert.strictEqual(silenceSettings(conventions).dryRun, false, 'only the alerts are held back');
+  });
+
   it('dry run with test_tags: still only the test channel, but people are tagged', async () => {
     const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
     await checkAt(slack, '2026-12-22 13:00', { conventions: conventionsOf({ dry_run: true, test_tags: true }) });
@@ -429,10 +444,10 @@ describe('setup', () => {
     ]);
   });
 
-  it('the shipped config is valid, has dry run on, and lists the ten clients', () => {
+  it('the shipped config is valid, keeps these alerts in test, and lists the ten clients', () => {
     const conventions = loadConventions({ path: './config/conventions.json', force: true });
     const settings = silenceSettings(conventions);
-    assert.strictEqual(settings.dryRun, true);
+    assert.strictEqual(silenceSettings(alertConventions(conventions)).dryRun, true);
     assert.strictEqual(settings.testChannel, 'C0BH8R0NY1X');
     assert.deepStrictEqual(
       Object.values(settings.clients).map((c) => [c.name, c.client_channel, c.internal_channel, c.lead_designer]),
@@ -464,6 +479,7 @@ describe('setup', () => {
     const problemsWith = (change) => {
       const data = structuredClone(loadConventions());
       data.silence_alerts = conventionsOf().silence_alerts;
+      data.client_sends = { ...data.client_sends, live_clients: [] }; // It names the shipped clients.
       change(data.silence_alerts);
       try {
         validateConventions(data);
@@ -497,9 +513,10 @@ describe('setup', () => {
     assert.match(
       problemsWith((sa) => {
         sa.dry_run = 'no';
+        sa.alert_dry_run = 'yes';
         sa.test_tags = 'yes';
       }),
-      /dry_run must be a boolean[\s\S]*test_tags must be a boolean/,
+      /\.dry_run must be a boolean[\s\S]*alert_dry_run must be a boolean[\s\S]*test_tags must be a boolean/,
     );
     assert.match(
       problemsWith((sa) => {

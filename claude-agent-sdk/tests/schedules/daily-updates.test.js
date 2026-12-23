@@ -23,7 +23,7 @@ import {
   tsOf,
 } from '../fixtures/fake-slack.js';
 
-const FIREFLIES = 'C0FIREFLIE';
+const TLDV = 'C0TLDVCHAN';
 const quiet = { info() {}, error() {} };
 
 /** @param {Record<string, any>} [over] @param {string[]} [live] @returns {any} */
@@ -34,7 +34,8 @@ function conventionsWith(over = {}, live = ['acme']) {
     ...c,
     daily_updates: { enabled: true },
     client_sends: { live_clients: live, approvers: [] },
-    meeting_transcripts: { channel_id: FIREFLIES, internal_email_domains: ['pixelup.in'] },
+    meeting_transcripts: { channel_id: 'C0OLDNOTES', internal_email_domains: ['pixelup.in'] },
+    tldv_sales_threads: { tldv_channel_id: TLDV, sales_channel_id: 'C0SALESCHN' },
   };
 }
 
@@ -47,8 +48,8 @@ const WORK = said(DESIGNER, '2026-12-23 15:00', 'The logo is final, starting on 
 
 /** @param {Record<string, any[]>} [messages] */
 function workspace(messages = {}) {
-  const slack = fakeSlack({ [CLIENT_CHANNEL]: [TUESDAY], [INTERNAL]: [WORK], [FIREFLIES]: [], ...messages });
-  slack.channels.push({ id: FIREFLIES, name: 'meeting-transcripts', is_member: true });
+  const slack = fakeSlack({ [CLIENT_CHANNEL]: [TUESDAY], [INTERNAL]: [WORK], [TLDV]: [], ...messages });
+  slack.channels.push({ id: TLDV, name: 'tldv-channel', is_member: true });
   return slack;
 }
 
@@ -211,8 +212,6 @@ describe('what it is written from', () => {
   it('reads everything since the last update: both channels, the standup lines, and the calls', async () => {
     const ts = tsOf(ist('2026-12-23 11:00'));
     const bot = { type: 'message', user: 'U0FIREFLY1', bot_id: 'B0FIRE' };
-    const header =
-      'Title: Acme check in Date: Wed, Dec 23rd - 10:30 AM IST (11 mins) Participants: <mailto:z@acme.com|z@acme.com> Web:';
     const slack = workspace({
       [CLIENT_CHANNEL]: [
         said(CONTACT, '2026-12-21 10:00', 'too old'),
@@ -220,15 +219,18 @@ describe('what it is written from', () => {
         said(CONTACT, '2026-12-23 10:00', 'any news?'),
       ],
       [DAILY]: [said(DESIGNER, '2026-12-23 11:00', 'Acme: exported the logo\nCypen: secret thing')],
-      [FIREFLIES]: [
-        { ...bot, ts, text: header },
-        { ...bot, ts: `${ts}1`, thread_ts: ts, text: 'Notes: they like the blue. Action Items: export it.' },
+      [TLDV]: [
+        {
+          ...bot,
+          ts,
+          text: '*Acme &lt;&gt; PIXELUPLABS - Check In*\n\n_*Action items*_\n• They like the blue, so export it\n• Homepage copy comes from them on Monday',
+        },
       ],
     });
     const query = draftModel();
     await draftAt(slack, '2026-12-23 21:00', { query });
     const prompt = asked(query);
-    for (const part of ['any news?', 'starting on the homepage', 'exported the logo', 'they like the blue']) {
+    for (const part of ['any news?', 'starting on the homepage', 'exported the logo', 'They like the blue']) {
       assert.ok(prompt.includes(part), part);
     }
     assert.ok(prompt.includes('the landing page is in review'), 'the last update, so it is not repeated');

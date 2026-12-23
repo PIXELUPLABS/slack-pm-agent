@@ -139,6 +139,27 @@ export async function readTldvMeeting(meetingId, options = {}) {
     .join('\n');
 }
 
+/** Meetings already looked up: who was invited does not change once a call has happened. @type {Map<string, string[]>} */
+const invited = new Map();
+
+/**
+ * The email addresses a meeting was with: its organizer and everyone invited. Its post in Slack leaves them out.
+ * @param {string} meetingId
+ * @param {{ fetchImpl?: typeof fetch }} [options]
+ * @returns {Promise<string[]>} Empty when tl;dv is not connected, or this key cannot see the meeting.
+ */
+export async function tldvInvitees(meetingId, options = {}) {
+  if (!isTldvConfigured()) return [];
+  const known = invited.get(meetingId);
+  if (known) return known;
+  const meeting = await tldvGet(`/meetings/${encodeURIComponent(meetingId)}`, options);
+  const people = [meeting?.organizer, ...(Array.isArray(meeting?.invitees) ? meeting.invitees : [])];
+  const emails = [...new Set(people.map((p) => String(p?.email || '').toLowerCase()).filter((e) => e.includes('@')))];
+  invited.set(meetingId, emails);
+  if (invited.size > 500) invited.delete(/** @type {string} */ (invited.keys().next().value));
+  return emails;
+}
+
 /** @param {any[]} invitees @returns {string} */
 function formatInvitees(invitees) {
   const list = (Array.isArray(invitees) ? invitees : [])

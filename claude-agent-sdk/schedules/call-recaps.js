@@ -1,11 +1,13 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { findNewPoints, writeClientRecap, writeInternalNotes } from '../agent/call-recap.js';
+import { writeClientRecap, writeInternalNotes } from '../agent/call-recap.js';
+import { summarizeMeeting } from '../agent/meeting-summary.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { isLive, sendSettings } from '../approvals/draft-record.js';
 import { openDrafts, postDraft } from '../approvals/draft-thread.js';
 import { loadConventions } from '../config/index.js';
+import { isTldvConfigured, tldvInvitees } from '../integrations/tldv.js';
 import { fetchBookings, matchBooking, teamFirstNamesFrom } from '../listeners/events/tldv-sales-thread.js';
-import { groupCalls, matchNoteSets, readNoteSets, readNotes, recapSettings } from './call-notes.js';
+import { matchNoteSets, readNoteSets, readNotes, recapSettings } from './call-notes.js';
 import { zonedParts } from './client-updates.js';
 import {
   addressees,
@@ -23,26 +25,24 @@ import {
 
 /**
  * Call recaps. After a client call, the bot posts two messages in that client's internal channel: notes for
- * the team, and a recap the lead designer can send to the client the same day.
+ * the team, and a recap for the client, which the lead designer approves.
  *
- * Fireflies and tl;dv both post their notes in Slack, and sometimes both record the same call. So the two
- * channels are swept every couple of minutes instead of acting on each post: a call is recapped once, a few
- * minutes after its first notes, from everything there is by then. Notes that turn up later only add what is
- * new, in the thread.
+ * tl;dv posts its notes in one Slack channel. That channel is swept every couple of minutes instead of acting on
+ * each post, so a call is recapped once, a few minutes after its notes came in.
  *
  *  - Which client a call was with is decided in code (`schedules/call-matching.js`), never guessed.
  *  - Clients, dry run and the posting guard are the silence alert's (`schedules/draft-pipeline.js`), so
  *    nothing here can post in a client channel.
  *  - Every post carries hidden metadata with the notes it was written from, read back from Slack before
  *    posting. A restart neither loses a recap nor repeats one, and no storage is needed.
+ *  - A client that is only on the older `clients` list gets one short recap for the team.
+ *  - Daily standups are left alone.
  */
 
 const SWEEP_MS = 2 * 60 * 1000;
 /** A call that failed is tried again this often and this many times. */
 const RETRY_MS = 10 * 60 * 1000;
 const MAX_TRIES = 3;
-
-const TOOL_NAMES = { fireflies: 'Fireflies', tldv: 'tl;dv' };
 
 /** @typedef {import('../config/index.js').Conventions} Conventions */
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
@@ -78,23 +78,22 @@ function settle(id) {
  * @property {string} key
  * @property {string} name
  * @property {string} title
- * @property {string[]} tools - Whose notes it was written from.
  * @property {string} notes - The first message.
  * @property {string} recap - The second message, or '' when none passed the checks.
  * @property {string[]} problems - Why there is no client recap.
  * @property {boolean} sent
  *
- * @typedef {{ key: string, text: string, sent: boolean }} LateNotes
+ * @typedef {{ name: string, title: string, text: string, sent: boolean }} ShortRecap
  * @typedef {{ title: string, reason: string }} Skipped
  */
 
 /** @param {NoteSet} set */
-const sourceId = (set) => `${set.tool}:${set.ts}`;
+const sourceId = (set) => `tldv:${set.ts}`;
 
 /**
  * Recap every client call that is due one.
- * @param {{ client: WebClient, logger?: Logger, conventions?: Conventions, deliver?: boolean, only?: string[], asOf?: number, now?: () => number, query?: typeof query }} args - `asOf` replays a past moment: nothing written after it is read.
- * @returns {Promise<{ recaps: Recap[], late: LateNotes[], unmatched: Array<{ title: string, sent: boolean }>, skipped: Skipped[], failed: Skipped[] }>}
+ * @param {{ client: WebClient, logger?: Logger, conventions?: Conventions, deliver?: boolean, only?: string[], asOf?: number, now?: () => number, query?: typeof query, invitees?: typeof tldvInvitees }} args - `asOf` replays a past moment: nothing written after it is read.
+ * @returns {Promise<{ recaps: Recap[], short: ShortRecap[], unmatched: Array<{ title: string, sent: boolean }>, skipped: Skipped[], failed: Skipped[] }>}
  */
 export async function runCallRecaps({
   client,
@@ -105,18 +104,19 @@ export async function runCallRecaps({
   asOf,
   now = () => asOf ?? Date.now(),
   query: queryFn = query,
+  invitees = tldvInvitees,
 }) {
   const nowMs = now();
   const settings = silenceSettings(conventions);
   const recaps = recapSettings(conventions);
   /** @type {Awaited<ReturnType<typeof runCallRecaps>>} */
-  const result = { recaps: [], late: [], unmatched: [], skipped: [], failed: [] };
+  const result = { recaps: [], short: [], unmatched: [], skipped: [], failed: [] };
 
-  // Twice the window, so notes that came in late are still seen next to the ones they belong with.
+  // Twice the window, so what was already posted about a call is still found at the end of it.
   const sinceMs = nowMs - 2 * recaps.lateMs;
   const reader = readerFor(client, { untilMs: asOf });
-  const sets = await readNoteSets({ reader, recaps, sinceMs });
-  const { skipped, unnamed } = matchNoteSets({ sets, conventions, settings, recaps });
+  const sets = await readNoteSets({ reader, recaps, sinceMs, logger, invitees });
+  const { skipped, older, unnamed } = matchNoteSets({ sets, conventions, settings, recaps });
   const isRecent = (/** @type {NoteSet} */ s) => s.ms >= nowMs - recaps.lateMs;
   result.skipped = skipped.filter((s) => isRecent(s.set)).map((s) => ({ title: s.set.title, reason: s.reason }));
 
@@ -174,20 +174,17 @@ export async function runCallRecaps({
     settings.dryRun || isLive(key, { settings, sends: sendSettings(conventions) });
   const oldestTs = (sinceMs / 1000).toFixed(6);
 
-  for (const call of groupCalls(sets, recaps.lateMs)) {
-    const { client: key } = call;
-    if (only?.length && !only.includes(key)) continue;
-    const first = call.sets[0];
+  for (const set of sets) {
+    const { client: key, title } = set;
+    if (!key || (only?.length && !only.includes(key))) continue;
+    if (!isRecent(set) || nowMs < set.ms + recaps.waitMs) continue;
     const cfg = settings.clients[key];
-    if (nowMs < first.ms + recaps.waitMs) continue;
-    // A second set of notes makes this a new piece of work.
-    const id = `${key}:${call.sets.map(sourceId).join()}`;
-    await attempt(id, first.title, async () => {
+    const source = sourceId(set);
+    await attempt(source, title, async () => {
       const postChannel = settings.dryRun ? settings.testChannel : cfg.internal_channel;
       const target = { client, conventions, settings, channelId: postChannel, eventType: RECAP_EVENT };
       // Checked again for each post; here so a channel we may not post in never costs a recap.
       await assertPostTarget(target);
-      const ids = new Set(call.sets.map(sourceId));
       const findPosts = () =>
         findOwnPosts({
           client,
@@ -198,101 +195,63 @@ export async function runCallRecaps({
             p.client === key &&
             String(p.sources || '')
               .split(',')
-              .some((s) => ids.has(s)),
+              .includes(source),
         });
       const posted = deliver ? await findPosts() : [];
       const notesPost = posted.find((p) => p.payload.kind === 'notes');
-      if (!notesPost && !isRecent(first)) return true;
+      // Both messages are there, or there is no second one to come.
+      if (notesPost && (notesPost.payload.recap !== 'yes' || posted.some((p) => p.payload.kind === 'recap')))
+        return true;
 
-      /** @type {Array<{ set: NoteSet, text: string, moments: Map<string, string> }>} */
-      const ready = [];
-      for (const set of call.sets) {
-        const notes = await readNotes(set, { reader, recaps });
-        if (notes) ready.push({ set, ...notes });
-      }
-      if (!ready.length) return false;
+      const ready = readNotes(set);
+      if (!ready) return false;
 
       workspace ??= openWorkspace();
       const { people, channels } = await workspace;
       const voice = conventions.agency.voice;
       const { otherNames } = clientNames({ key, conventions, settings, channels });
-      const day = zonedParts(new Date(first.ms), settings.timezone);
-      /** @param {typeof ready} from */
-      const callNotes = (from) => ({
+      const day = zonedParts(new Date(set.ms), settings.timezone);
+      const material = {
         clientName: cfg.name,
         today: `${day.weekday} ${day.dateKey}`,
-        notes: from.map((r) => r.text),
+        notes: [ready.text],
         teamPeople: Object.values(conventions.users).map((u) => u.name),
         // "carol.lee@acme.com" is Carol, and Carol reads the recap.
-        clientPeople: from
-          .flatMap((r) => r.set.emails)
+        clientPeople: set.emails
           .filter((e) => (cfg.email_domains || []).some((d) => e.toLowerCase().endsWith(`@${d.toLowerCase()}`)))
           .map((e) => e.split(/[@._+\d-]/)[0].toLowerCase())
           .filter((n) => n.length > 2)
           .map((n) => n[0].toUpperCase() + n.slice(1)),
-      });
+      };
 
-      /** The client recap, with links to work the client already has. Without them it is still a recap. @param {typeof ready} from */
-      const clientRecap = async (from) => {
+      /** The client recap, with links to work the client already has. Without them it is still a recap. */
+      const clientRecap = async () => {
         const links = await linksShared({
           reader,
           channelId: cfg.client_channel,
-          sinceMs: first.ms,
+          sinceMs: set.ms,
           timezone: settings.timezone,
           people,
         }).catch((e) => {
           logger.error(`Call recap for ${key}: writing without links: ${e.message}`);
           return '';
         });
-        return writeClientRecap({ call: { ...callNotes(from), links }, voice, otherNames, query: queryFn });
+        return writeClientRecap({ call: { ...material, links }, voice, otherNames, query: queryFn });
       };
 
       if (notesPost) {
-        const used = String(notesPost.payload.sources).split(',');
-        const before = ready.filter((r) => used.includes(sourceId(r.set)));
         // The bot stopped between the two messages: the second is still owed.
-        if (notesPost.payload.recap === 'yes' && !posted.some((p) => p.payload.kind === 'recap')) {
-          const recap = await clientRecap(before);
-          if (!recap.text) throw new Error(`no safe client recap: ${recap.problems.join(', and ')}`);
-          if ((await findPosts()).some((p) => p.payload.kind === 'recap')) return false;
-          await postRecap({ key, channelId: postChannel, text: recap.text, date: day.dateKey, sources: used.join() });
-          return false;
-        }
-        const replies = await client.conversations.replies({
-          channel: postChannel,
-          ts: notesPost.ts,
-          limit: 200,
-          include_all_metadata: true,
-        });
-        const added = /** @type {any[]} */ (replies.messages || [])
-          .filter((m) => m.metadata?.event_type === RECAP_EVENT && m.metadata.event_payload?.kind === 'late')
-          .flatMap((m) => String(m.metadata.event_payload.sources).split(','));
-        const later = ready.filter((r) => ![...used, ...added].includes(sourceId(r.set)));
-        if (!later.length) return ready.length === call.sets.length;
-        const points = await findNewPoints({
-          clientName: cfg.name,
-          earlier: before.map((r) => r.text),
-          later: later.map((r) => r.text),
-          query: queryFn,
-        });
-        if (!points.length) return true;
-        const from = later.map((r) => TOOL_NAMES[r.set.tool]).join(' and ');
-        const text = [
-          `The ${from} notes for this call came in later. New in them, in case the recap needs it:`,
-          ...points.map((p) => `• ${p}`),
-        ].join('\n');
-        const payload = { client: key, sources: later.map((r) => sourceId(r.set)).join(), kind: 'late' };
-        await postToTeam({ ...target, text, payload, threadTs: notesPost.ts });
-        result.late.push({ key, text, sent: true });
+        const recap = await clientRecap();
+        if (!recap.text) throw new Error(`no safe client recap: ${recap.problems.join(', and ')}`);
+        if ((await findPosts()).some((p) => p.payload.kind === 'recap')) return true;
+        await postRecap({ key, channelId: postChannel, text: recap.text, date: day.dateKey, sources: source });
         return true;
       }
 
-      const material = callNotes(ready);
-      const moments = new Map(ready.flatMap((r) => [...r.moments]));
       // Two separate turns: the client recap is never written next to the retainer cues.
       const [internal, recap] = await Promise.all([
-        writeInternalNotes({ call: material, moments, query: queryFn }),
-        clientRecap(ready),
+        writeInternalNotes({ call: material, moments: ready.moments, query: queryFn }),
+        clientRecap(),
       ]);
       const plain = plainNames(settings, postChannel);
       const { who } = await addressees({ cfg, channelName: '', plain, people });
@@ -312,38 +271,63 @@ export async function runCallRecaps({
           `I couldn't write the internal notes this time: ${escapeMrkdwn(internal.problems.join(', and '))}.`,
       ].join('\n\n');
       /** @type {Recap} */
-      const entry = {
-        key,
-        name: cfg.name,
-        title: first.title,
-        tools: ready.map((r) => TOOL_NAMES[r.set.tool]),
-        notes,
-        recap: recap.text,
-        problems: recap.problems,
-        sent: false,
-      };
+      const entry = { key, name: cfg.name, title, notes, recap: recap.text, problems: recap.problems, sent: false };
       if (!deliver) {
         result.recaps.push(entry);
         return true;
       }
       // Writing takes a while. Look again, in case another copy of the bot got here first.
       if ((await findPosts()).length) return false;
-      const payload = { client: key, sources: ready.map((r) => sourceId(r.set)).join() };
       await postToTeam({
         ...target,
         text: notes,
-        payload: { ...payload, kind: 'notes', recap: recap.text ? 'yes' : 'no' },
+        payload: { client: key, sources: source, kind: 'notes', recap: recap.text ? 'yes' : 'no' },
       });
       entry.sent = true;
       result.recaps.push(entry);
       if (recap.text) {
-        await postRecap({ key, channelId: postChannel, text: recap.text, date: day.dateKey, sources: payload.sources });
+        await postRecap({ key, channelId: postChannel, text: recap.text, date: day.dateKey, sources: source });
       }
-      return ready.length === call.sets.length;
+      return true;
     });
   }
 
-  // tl;dv calls whose title names nobody.
+  // A client only on the older list: one short recap, for the team.
+  for (const { set, name, channelId } of only?.length ? [] : older) {
+    if (!isRecent(set) || nowMs < set.ms + recaps.waitMs) continue;
+    await attempt(sourceId(set), set.title, async () => {
+      const where = settings.dryRun ? settings.testChannel : channelId;
+      const target = { client, conventions, settings, channelId: where, noticeChannel: channelId };
+      await assertPostTarget(target);
+      const isPosted = async () =>
+        (
+          await findOwnPosts({
+            client,
+            channelId: where,
+            oldestTs,
+            eventType: RECAP_EVENT,
+            match: (p) => p.kind === 'short' && p.sources === sourceId(set),
+          })
+        ).length > 0;
+      if (deliver && (await isPosted())) return true;
+      const notes = readNotes(set);
+      if (!notes) return false;
+      const meeting = { displayName: name, title: set.title, headerText: '', notesText: notes.text };
+      const text = (await summarizeMeeting(meeting, { conventions, query: queryFn })).trim();
+      if (!text) throw new Error('the short recap came back empty');
+      const entry = { name, title: set.title, text, sent: false };
+      if (deliver) {
+        if (await isPosted()) return true;
+        const payload = { kind: 'short', sources: sourceId(set) };
+        await postToTeam({ ...target, text, eventType: RECAP_EVENT, payload });
+        entry.sent = true;
+      }
+      result.short.push(entry);
+      return true;
+    });
+  }
+
+  // Calls that nothing ties to a client.
   /** @type {Promise<import('../listeners/events/tldv-sales-thread.js').Booking[]> | null} */
   let bookings = null;
   for (const set of only?.length ? [] : unnamed) {
@@ -359,7 +343,7 @@ export async function runCallRecaps({
       }
       const entry = { title: set.title, sent: false };
       if (deliver) {
-        // Live, the reply goes under the tl;dv post, as the one for Fireflies does. A dry run stays in the test channel.
+        // Live, the reply goes under the tl;dv post. A dry run stays in the test channel.
         const where = settings.dryRun ? settings.testChannel : recaps.tldvChannel;
         const mine = (/** @type {any} */ p) => p?.kind === 'unmatched' && p.sources === sourceId(set);
         const replied = settings.dryRun
@@ -413,11 +397,11 @@ export function startCallRecapScheduler(client, logger) {
     if (running) return;
     running = true;
     runCallRecaps({ client, logger })
-      .then(({ recaps: done, late, unmatched }) => {
-        if (!done.length && !late.length && !unmatched.length) return;
+      .then(({ recaps: done, short, unmatched }) => {
+        if (!done.length && !short.length && !unmatched.length) return;
         logger.info(
-          `Call recaps: ${done.map((r) => `${r.key} (${r.tools.join(' + ')})`).join(', ') || 'none'} posted, ` +
-            `${late.length} added to later, ${unmatched.length} not matched to a client.`,
+          `Call recaps: ${[...done.map((r) => r.key), ...short.map((r) => `${r.name} (short)`)].join(', ') || 'none'} posted, ` +
+            `${unmatched.length} not matched to a client.`,
         );
       })
       .catch((e) => logger.error(`Call recaps failed: ${e.message}`))
@@ -429,7 +413,7 @@ export function startCallRecapScheduler(client, logger) {
   handle.unref?.();
   const { dryRun } = silenceSettings(conventions);
   logger.info(
-    `Call recaps started (${recaps.waitMs / 60_000} minutes after a call's first notes, dry run ${dryRun ? 'ON: posting only in the test channel' : 'OFF'}).`,
+    `Call recaps started (${recaps.waitMs / 60_000} minutes after a call's tl;dv notes, matched by ${isTldvConfigured() ? 'who was invited' : 'title only: TLDV_API_KEY is not set'}, dry run ${dryRun ? 'ON: posting only in the test channel' : 'OFF'}).`,
   );
   return handle;
 }

@@ -10,8 +10,6 @@
     "contra:check": "node scripts/contra-check.js",
     "sync:channels": "node scripts/sync-channel-ids.js",
     "recap:dryrun": "node scripts/meeting-recap-dryrun.js",
-    "brief": "node scripts/daily-brief.js",
-    "brief:coverage": "node scripts/daily-brief.js --coverage",
     "dashboard-sync": "node scripts/dashboard-sync.js",
     "dashboard-sync:coverage": "node scripts/dashboard-sync.js --coverage",
     "silence-alert": "node scripts/silence-alert.js",

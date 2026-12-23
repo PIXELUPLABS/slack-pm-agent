@@ -13,9 +13,10 @@ import {
   tsOf,
 } from '../fixtures/fake-slack.js';
 
-const FIREFLIES = 'C0FIREFLIE';
 const TLDV = 'C0TLDVCHAN';
 const SALES = 'C0SALESCHN';
+const DAILY = 'C0DAILYUPD';
+const OLDER_INTERNAL = 'C0CROSSINT';
 const FOUNDER = 'U0FOUNDER1';
 const quiet = { info() {}, error() {} };
 
@@ -25,10 +26,12 @@ function conventionsWith(over = {}) {
   c.silence_alerts.clients.acme.email_domains = ['acme.com'];
   return {
     ...c,
-    clients: { crossword: { display_name: 'Crossword' } },
+    clients: { crossword: { display_name: 'Crossword', internal_channel_id: OLDER_INTERNAL } },
     call_recaps: { enabled: true, also_tag: [FOUNDER] },
     meeting_transcripts: {
-      channel_id: FIREFLIES,
+      channel_id: 'C0OLDNOTES',
+      enabled: false,
+      standup_channel_id: DAILY,
       internal_email_domains: ['pixelup.in'],
       ignore_title_patterns: ['all hands'],
     },
@@ -36,33 +39,35 @@ function conventionsWith(over = {}) {
   };
 }
 
-/** A Fireflies post and, unless told otherwise, its notes in the thread. */
-const fireflies = (
-  /** @type {string} */ when,
-  /** @type {string} */ title,
-  /** @type {string[]} */ emails,
-  notes = 'Notes: the web direction is approved. Action Items: more logo options.',
-) => {
-  const ts = tsOf(ist(when));
-  const list = emails.map((e) => `<mailto:${e}|${e}>`).join(', ');
-  const header = `Title: ${title} Date: Sat, Dec 19th - 10:30 PM IST (11 mins) Participants: ${list} Web Direction: Minimal.`;
-  const post = { type: 'message', user: 'U0FIREFLY1', bot_id: 'B0FIRE' };
-  return [{ ...post, ts, text: header }, ...(notes ? [{ ...post, ts: `${ts}1`, thread_ts: ts, text: notes }] : [])];
-};
-/** @param {string} when @param {string} title @param {string} [notes] */
-const tldv = (when, title, notes) => ({
-  type: 'message',
-  user: 'U0TLDVBOT1',
-  bot_id: 'B0TLDV',
-  ts: tsOf(ist(when)),
-  text: `*${title}*\n\n${notes ?? '_*Action items*_\n• Send more logo options to the team this week <https://tldv.io/app/meetings/x?t=274|04:34 >\n• Launch planned for January'}`,
-});
+/** Who was invited to a meeting, by its id in tl;dv. @type {Record<string, string[]>} */
+const invited = {};
+let calls = 0;
+const invitees = async (/** @type {string} */ id) => invited[id] || [];
 
-/** @param {{ fireflies?: any[], tldv?: any[], sales?: any[] }} posts */
+const NOTES =
+  '_*Action items*_\n• Send more logo options to the team this week <https://tldv.io/app/meetings/ID?t=274|04:34 >\n• Web direction is approved\n• Launch planned for January';
+/**
+ * A tl;dv post about a call. Its Slack post never says who was invited.
+ * @param {string} when @param {string} title @param {{ emails?: string[], notes?: string }} [over]
+ */
+const tldv = (when, title, { emails = [], notes = NOTES } = {}) => {
+  const id = (++calls).toString(16).padStart(24, '0');
+  invited[id] = emails;
+  return {
+    type: 'message',
+    user: 'U0TLDVBOT1',
+    bot_id: 'B0TLDV',
+    ts: tsOf(ist(when)),
+    text: `*${title}*\n\n${notes.replaceAll('ID', id)}\n<https://tldv.io/app/meetings/${id}|View recording>`,
+  };
+};
+
+/** @param {{ tldv?: any[], sales?: any[] }} posts */
 function workspace(posts) {
-  const slack = fakeSlack({ [FIREFLIES]: posts.fireflies || [], [TLDV]: posts.tldv || [], [SALES]: posts.sales || [] });
+  const slack = fakeSlack({ [DAILY]: [], [OLDER_INTERNAL]: [], [TLDV]: posts.tldv || [], [SALES]: posts.sales || [] });
   slack.channels.push(
-    { id: FIREFLIES, name: 'meeting-transcripts', is_member: true },
+    { id: DAILY, name: 'daily-updates', is_member: true },
+    { id: OLDER_INTERNAL, name: 'crossword-internal', is_member: true },
     { id: TLDV, name: 'tldv-channel', is_member: true },
     { id: SALES, name: 'sales', is_member: true },
   );
@@ -70,11 +75,16 @@ function workspace(posts) {
   return slack;
 }
 
-/** A model that answers each of the three questions. @param {Record<string, any>} [over] @param {() => void} [during] */
+/** A model that answers each of the questions. @param {Record<string, any>} [over] @param {() => void} [during] */
 const model = (over = {}, during = () => {}) =>
   mock.fn(async function* (/** @type {any} */ { options }) {
     during();
     const asks = options.systemPrompt;
+    if (asks.includes('CONCISE internal recap')) {
+      const text = '*Crossword* recap';
+      yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
+      return;
+    }
     const answer = asks.includes('internal notes')
       ? {
           asked: ['Logo options'],
@@ -82,9 +92,7 @@ const model = (over = {}, during = () => {}) =>
           retainer: [{ text: 'January launch', future_work: 'Launch video', at: '04:34' }],
           watch: [],
         }
-      : asks.includes('second notes')
-        ? { new: over.new || [] }
-        : { summary: ['Web direction approved.'], pixelup: over.pixelup || ['Share logo options'], next_call: '' };
+      : { summary: ['Web direction approved.'], pixelup: over.pixelup || ['Share logo options'], next_call: '' };
     yield { type: 'assistant', message: { content: [{ type: 'text', text: JSON.stringify(answer) }] } };
   });
 
@@ -97,18 +105,20 @@ function sweep(slack, when, over = {}) {
     conventions: conventionsWith(),
     now: () => ist(when),
     query: /** @type {any} */ (model()),
+    invitees,
     ...over,
   });
 }
 /** @param {ReturnType<typeof workspace>} slack @returns {any[]} */
 const posts = (slack) => slack.client.chat.postMessage.mock.calls.map((/** @type {any} */ c) => c.arguments[0]);
-const CHECK_IN = fireflies('2026-12-19 22:42', 'Acme PIXELUPLABS - Check In', ['lead@pixelup.in', 'omar@acme.com']);
+const WITH_CLIENT = ['lead@pixelup.in', 'omar@acme.com'];
+const CHECK_IN = tldv('2026-12-19 22:42', 'Acme &lt;&gt; PIXELUPLABS - Check In', { emails: WITH_CLIENT });
 
 beforeEach(() => resetCallRecapMemory());
 
 describe('recapping a call', () => {
   it('posts the notes, tagging the designer and the founder, then the client recap alone', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     assert.deepStrictEqual((await sweep(slack, '2026-12-19 22:53')).failed, []);
     const [notes, recap, ...rest] = posts(slack);
     assert.strictEqual(rest.length, 0);
@@ -124,7 +134,7 @@ describe('recapping a call', () => {
   });
 
   it('in a dry run posts only in the test channel, with names as plain text', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:53', { conventions: conventionsWith({ dry_run: true }) });
     assert.ok(posts(slack).length === 2 && posts(slack).every((p) => p.channel === TEST_CHANNEL));
     assert.match(posts(slack)[0].text, /^@Fahad @Arjun Notes from today's Acme call\./);
@@ -132,7 +142,7 @@ describe('recapping a call', () => {
   });
 
   it('tags people for real in the test channel once test_tags is on', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:53', { conventions: conventionsWith({ dry_run: true, test_tags: true }) });
     const [notes, recap] = posts(slack);
     assert.ok(posts(slack).every((p) => p.channel === TEST_CHANNEL));
@@ -141,7 +151,7 @@ describe('recapping a call', () => {
   });
 
   it('puts the client recap up for the lead designer’s approval once the client is live', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     const conventions = { ...conventionsWith(), client_sends: { live_clients: ['acme'] } };
     await sweep(slack, '2026-12-19 22:53', { conventions });
     const [notes, recap] = posts(slack);
@@ -156,7 +166,7 @@ describe('recapping a call', () => {
   });
 
   it('leaves out a call with a client kept out of the test, without calling it unmatched', async () => {
-    const slack = workspace({ fireflies: CHECK_IN, tldv: [tldv('2026-12-19 22:43', 'Acme PIXELUPLABS - Check In')] });
+    const slack = workspace({ tldv: [CHECK_IN, tldv('2026-12-19 22:43', 'Acme site review')] });
     const conventions = conventionsWith({ dry_run: true, test_clients: ['someone'] });
     const result = await sweep(slack, '2026-12-19 23:05', { conventions });
     assert.strictEqual(posts(slack).length, 0);
@@ -164,16 +174,16 @@ describe('recapping a call', () => {
   });
 
   it('waits 10 minutes, and for the notes themselves', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:50');
     assert.strictEqual(posts(slack).length, 0);
-    const bare = workspace({ fireflies: fireflies('2026-12-19 22:42', 'Acme check in', ['omar@acme.com'], '') });
+    const bare = workspace({ tldv: [tldv('2026-12-19 22:42', 'Acme check in', { notes: '' })] });
     assert.deepStrictEqual((await sweep(bare, '2026-12-19 23:10')).failed, []);
     assert.strictEqual(posts(bare).length, 0);
   });
 
   it('never repeats a recap, even after a restart', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:53');
     await sweep(slack, '2026-12-19 22:55');
     resetCallRecapMemory();
@@ -184,8 +194,8 @@ describe('recapping a call', () => {
   });
 
   it('posts nothing when another copy of the bot got there first', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
-    const theirs = { client: 'acme', sources: `fireflies:${CHECK_IN[0].ts}`, kind: 'notes', recap: 'no' };
+    const slack = workspace({ tldv: [CHECK_IN] });
+    const theirs = { client: 'acme', sources: `tldv:${CHECK_IN.ts}`, kind: 'notes', recap: 'no' };
     const metadata = { event_type: 'client_call_recap', event_payload: theirs };
     const query = model({}, () => {
       if (slack.store[INTERNAL].length) return;
@@ -196,7 +206,7 @@ describe('recapping a call', () => {
   });
 
   it('posts the client recap it still owes when it stopped between the two messages', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:53');
     slack.store[INTERNAL].pop();
     resetCallRecapMemory();
@@ -207,7 +217,7 @@ describe('recapping a call', () => {
   });
 
   it('asks the designer to write it when no recap is safe to show', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     await sweep(slack, '2026-12-19 22:53', { query: model({ pixelup: ['Collect the payment'] }) });
     assert.strictEqual(posts(slack).length, 1);
     assert.match(posts(slack)[0].text, /couldn't write a safe client recap this time: it mentions payments/);
@@ -217,14 +227,14 @@ describe('recapping a call', () => {
   it('refuses to post in a client channel, whatever config says', async () => {
     const conventions = conventionsWith();
     conventions.silence_alerts.clients.acme.internal_channel = CLIENT_CHANNEL;
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     const { failed } = await sweep(slack, '2026-12-19 22:53', { conventions });
     assert.match(failed[0].reason, /client channel/);
     assert.strictEqual(posts(slack).length, 0);
   });
 
   it('gives up on a call after three tries', async () => {
-    const slack = workspace({ fireflies: CHECK_IN });
+    const slack = workspace({ tldv: [CHECK_IN] });
     slack.client.chat.postMessage = mock.fn(async () => {
       throw new Error('internal_error');
     });
@@ -233,55 +243,53 @@ describe('recapping a call', () => {
   });
 });
 
-describe('a call both tools recorded', () => {
-  const both = { fireflies: CHECK_IN, tldv: [tldv('2026-12-19 22:41', 'Acme &lt;&gt; PIXELUPLABS - Check In')] };
-
-  it('gets one recap, written from both sets of notes', async () => {
-    const query = model();
-    const slack = workspace(both);
-    const { recaps } = await sweep(slack, '2026-12-19 22:53', { query });
-    assert.deepStrictEqual(recaps[0].tools, ['tl;dv', 'Fireflies']);
-    assert.strictEqual(posts(slack).length, 2);
-    const { prompt } = query.mock.calls[0].arguments[0];
-    assert.ok(prompt.includes('web direction is approved') && prompt.includes('[04:34]'), prompt);
-    assert.match(posts(slack)[0].text, /January launch \(<https:\/\/tldv\.io\/app\/meetings\/x\?t=274\|04:34>\)/);
-    assert.ok(!posts(slack)[1].text.includes('tldv'));
+describe('which client a call was with', () => {
+  it('goes by who was invited, when the title names nobody', async () => {
+    const slack = workspace({ tldv: [tldv('2026-12-19 12:54', '12/19/2026-Meeting', { emails: WITH_CLIENT })] });
+    const { recaps, unmatched } = await sweep(slack, '2026-12-19 13:10');
+    assert.deepStrictEqual([recaps.map((r) => r.key), unmatched], [['acme'], []]);
   });
 
-  it('adds only what is new, once and in the thread, when the second set comes later', async () => {
-    const slack = workspace({ tldv: both.tldv });
-    await sweep(slack, '2026-12-19 22:53');
-    slack.store[FIREFLIES].push(
-      ...fireflies('2026-12-20 09:00', 'Acme PIXELUPLABS - Check In', ['lead@pixelup.in', 'omar@acme.com']),
-    );
-    const query = model({ new: ['Copy is due Monday'] });
-    await sweep(slack, '2026-12-20 09:12', { query });
-    const late = posts(slack)[2];
-    assert.strictEqual(late.thread_ts, slack.store[INTERNAL][0].ts);
-    assert.match(late.text, /^The Fireflies notes for this call came in later\..*\n• Copy is due Monday$/);
-    resetCallRecapMemory();
-    await sweep(slack, '2026-12-20 09:20', { query });
-    assert.strictEqual(posts(slack).length, 3);
-  });
-
-  it('says nothing when the second set has nothing new', async () => {
-    const slack = workspace({ tldv: both.tldv });
-    await sweep(slack, '2026-12-19 22:53');
-    slack.store[FIREFLIES].push(...CHECK_IN);
-    const query = model();
-    await sweep(slack, '2026-12-19 22:56', { query });
-    await sweep(slack, '2026-12-19 22:58', { query });
-    assert.strictEqual(posts(slack).length, 2);
-    assert.strictEqual(query.mock.callCount(), 1, 'asked once, not on every sweep');
-  });
-
-  it('takes the client from the Fireflies post with the same title', async () => {
+  it('does not take a call for internal when only the organizer is listed', async () => {
+    const emails = ['lead@pixelup.in'];
     const slack = workspace({
-      fireflies: fireflies('2026-12-19 14:36', 'Landing Page Feedback', ['omar@acme.com']),
-      tldv: [tldv('2026-12-19 14:35', 'Landing Page Feedback')],
+      tldv: [
+        tldv('2026-12-19 12:00', 'Acme quick call', { emails }),
+        tldv('2026-12-19 12:54', '12/19/2026-Meeting', { emails }),
+      ],
     });
-    const { recaps, unmatched } = await sweep(slack, '2026-12-19 14:50');
-    assert.deepStrictEqual([recaps.length, recaps[0].tools.length, unmatched.length], [1, 2, 0]);
+    const { recaps, unmatched } = await sweep(slack, '2026-12-19 13:10');
+    assert.deepStrictEqual([recaps.map((r) => r.key), unmatched.length], [['acme'], 1]);
+  });
+
+  it('goes by the title when tl;dv is not connected or does not answer', async () => {
+    for (const ask of [
+      async () => [],
+      async () => {
+        throw new Error('tl;dv said 500');
+      },
+    ]) {
+      resetCallRecapMemory();
+      const slack = workspace({ tldv: [CHECK_IN] });
+      const { recaps } = await sweep(slack, '2026-12-19 22:53', { invitees: ask });
+      assert.deepStrictEqual(
+        recaps.map((r) => r.key),
+        ['acme'],
+      );
+    }
+  });
+
+  it('writes from the tl;dv notes, and links a cue to its moment for the team only', async () => {
+    const query = model();
+    const slack = workspace({ tldv: [CHECK_IN] });
+    await sweep(slack, '2026-12-19 22:53', { query });
+    const { prompt } = query.mock.calls[0].arguments[0];
+    assert.ok(prompt.includes('Web direction is approved') && prompt.includes('[04:34]'), prompt);
+    assert.match(
+      posts(slack)[0].text,
+      /January launch \(<https:\/\/tldv\.io\/app\/meetings\/[a-f0-9]{24}\?t=274\|04:34>\)/,
+    );
+    assert.ok(!posts(slack)[1].text.includes('tldv'));
   });
 
   it('keeps two calls with one client apart', async () => {
@@ -292,22 +300,43 @@ describe('a call both tools recorded', () => {
   });
 });
 
+describe('a client only on the older list', () => {
+  const call = tldv('2026-12-19 10:40', 'Crossword &lt;&gt; PIXELUPLABS - Check In');
+
+  it('gets one short recap for the team, in its internal channel', async () => {
+    const slack = workspace({ tldv: [call] });
+    assert.deepStrictEqual((await sweep(slack, '2026-12-19 11:00')).failed, []);
+    resetCallRecapMemory();
+    await sweep(slack, '2026-12-19 11:10');
+    assert.deepStrictEqual(
+      posts(slack).map((p) => [p.channel, p.text]),
+      [[OLDER_INTERNAL, '*Crossword* recap']],
+    );
+  });
+
+  it('gets it in the test channel during a dry run', async () => {
+    const slack = workspace({ tldv: [call] });
+    await sweep(slack, '2026-12-19 11:00', { conventions: conventionsWith({ dry_run: true }) });
+    assert.deepStrictEqual(
+      posts(slack).map((p) => p.channel),
+      [TEST_CHANNEL],
+    );
+  });
+});
+
 describe('calls that get no recap', () => {
-  it('skips standups, internal calls, sales calls and clients on the older list', async () => {
+  it('skips standups, internal calls and sales calls', async () => {
     const slack = workspace({
-      fireflies: [
-        ...fireflies('2026-12-19 10:00', 'Design sync', ['lead@pixelup.in']),
-        ...fireflies('2026-12-19 10:05', 'Intro', ['lead@somewhere.com']),
-      ],
       tldv: [
-        tldv('2026-12-19 10:10', 'Daily Standup | Pixel Up'),
+        tldv('2026-12-19 09:50', 'Daily Standup | Pixel Up'),
+        tldv('2026-12-19 09:55', 'Acme Daily Standup', { emails: WITH_CLIENT }),
+        tldv('2026-12-19 10:00', 'Design sync', { emails: ['lead@pixelup.in', 'second@pixelup.in'] }),
         tldv('2026-12-19 10:20', 'All Hands'),
         tldv('2026-12-19 10:30', '45 Min Discovery Call between Daksh and Dennis'),
-        tldv('2026-12-19 10:40', 'Crossword &lt;&gt; PIXELUPLABS - Check In'),
       ],
     });
     const { skipped, unmatched, recaps } = await sweep(slack, '2026-12-19 11:00');
-    assert.deepStrictEqual([skipped.length, unmatched.length, recaps.length], [6, 0, 0]);
+    assert.deepStrictEqual([skipped.length, unmatched.length, recaps.length], [5, 0, 0]);
     assert.strictEqual(posts(slack).length, 0);
   });
 
