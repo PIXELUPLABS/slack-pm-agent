@@ -80,8 +80,8 @@ const model = (over = {}, during = () => {}) =>
   mock.fn(async function* (/** @type {any} */ { options }) {
     during();
     const asks = options.systemPrompt;
-    if (/daily standup|CONCISE internal recap/.test(asks)) {
-      const text = asks.includes('daily standup') ? '*Daily standup — action items*' : '*Crossword* recap';
+    if (asks.includes('CONCISE internal recap')) {
+      const text = '*Crossword* recap';
       yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
       return;
     }
@@ -300,55 +300,43 @@ describe('which client a call was with', () => {
   });
 });
 
-describe('the short posts Fireflies used to give', () => {
-  const both = [
-    tldv('2026-12-19 10:10', 'Daily Standup | Pixel Up', { emails: ['lead@pixelup.in'] }),
-    tldv('2026-12-19 10:40', 'Crossword &lt;&gt; PIXELUPLABS - Check In'),
-  ];
+describe('a client only on the older list', () => {
+  const call = tldv('2026-12-19 10:40', 'Crossword &lt;&gt; PIXELUPLABS - Check In');
 
-  it('gives the standup’s action items to #daily-updates and an older client’s recap to its internal channel, once', async () => {
-    const slack = workspace({ tldv: both });
+  it('gets one short recap for the team, in its internal channel', async () => {
+    const slack = workspace({ tldv: [call] });
     assert.deepStrictEqual((await sweep(slack, '2026-12-19 11:00')).failed, []);
     resetCallRecapMemory();
     await sweep(slack, '2026-12-19 11:10');
     assert.deepStrictEqual(
       posts(slack).map((p) => [p.channel, p.text]),
-      [
-        [DAILY, '*Daily standup — action items*'],
-        [OLDER_INTERNAL, '*Crossword* recap'],
-      ],
+      [[OLDER_INTERNAL, '*Crossword* recap']],
     );
   });
 
-  it('keeps both in the test channel during a dry run', async () => {
-    const slack = workspace({ tldv: both });
+  it('gets it in the test channel during a dry run', async () => {
+    const slack = workspace({ tldv: [call] });
     await sweep(slack, '2026-12-19 11:00', { conventions: conventionsWith({ dry_run: true }) });
-    assert.ok(posts(slack).length === 2 && posts(slack).every((p) => p.channel === TEST_CHANNEL));
-  });
-
-  it('never gives a client’s own standup to the whole team', async () => {
-    const slack = workspace({
-      tldv: [
-        tldv('2026-12-19 10:10', 'Daily Standup', { emails: WITH_CLIENT }),
-        tldv('2026-12-19 10:15', 'Acme Daily Standup'),
-      ],
-    });
-    const { skipped } = await sweep(slack, '2026-12-19 11:00');
-    assert.deepStrictEqual([posts(slack).length, skipped.length], [0, 2]);
+    assert.deepStrictEqual(
+      posts(slack).map((p) => p.channel),
+      [TEST_CHANNEL],
+    );
   });
 });
 
 describe('calls that get no recap', () => {
-  it('skips internal calls and sales calls', async () => {
+  it('skips standups, internal calls and sales calls', async () => {
     const slack = workspace({
       tldv: [
-        tldv('2026-12-19 10:00', 'Design sync', { emails: ['lead@pixelup.in', 'fahad@pixelup.in'] }),
+        tldv('2026-12-19 09:50', 'Daily Standup | Pixel Up'),
+        tldv('2026-12-19 09:55', 'Acme Daily Standup', { emails: WITH_CLIENT }),
+        tldv('2026-12-19 10:00', 'Design sync', { emails: ['lead@pixelup.in', 'second@pixelup.in'] }),
         tldv('2026-12-19 10:20', 'All Hands'),
         tldv('2026-12-19 10:30', '45 Min Discovery Call between Daksh and Dennis'),
       ],
     });
     const { skipped, unmatched, recaps } = await sweep(slack, '2026-12-19 11:00');
-    assert.deepStrictEqual([skipped.length, unmatched.length, recaps.length], [3, 0, 0]);
+    assert.deepStrictEqual([skipped.length, unmatched.length, recaps.length], [5, 0, 0]);
     assert.strictEqual(posts(slack).length, 0);
   });
 

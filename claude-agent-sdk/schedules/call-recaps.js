@@ -1,6 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { writeClientRecap, writeInternalNotes } from '../agent/call-recap.js';
-import { summarizeMeeting, summarizeStandup } from '../agent/meeting-summary.js';
+import { summarizeMeeting } from '../agent/meeting-summary.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { isLive, sendSettings } from '../approvals/draft-record.js';
 import { openDrafts, postDraft } from '../approvals/draft-thread.js';
@@ -35,8 +35,8 @@ import {
  *    nothing here can post in a client channel.
  *  - Every post carries hidden metadata with the notes it was written from, read back from Slack before
  *    posting. A restart neither loses a recap nor repeats one, and no storage is needed.
- *  - Our own daily standup gives its action items to #daily-updates. A client that is only on the older `clients`
- *    list gets one short recap for the team. Both used to come from Fireflies.
+ *  - A client that is only on the older `clients` list gets one short recap for the team.
+ *  - Daily standups are left alone.
  */
 
 const SWEEP_MS = 2 * 60 * 1000;
@@ -83,7 +83,7 @@ function settle(id) {
  * @property {string[]} problems - Why there is no client recap.
  * @property {boolean} sent
  *
- * @typedef {{ title: string, what: string, channel: string, text: string, sent: boolean }} ShortRecap
+ * @typedef {{ name: string, title: string, text: string, sent: boolean }} ShortRecap
  * @typedef {{ title: string, reason: string }} Skipped
  */
 
@@ -116,7 +116,7 @@ export async function runCallRecaps({
   const sinceMs = nowMs - 2 * recaps.lateMs;
   const reader = readerFor(client, { untilMs: asOf });
   const sets = await readNoteSets({ reader, recaps, sinceMs, logger, invitees });
-  const { skipped, standups, older, unnamed } = matchNoteSets({ sets, conventions, settings, recaps });
+  const { skipped, older, unnamed } = matchNoteSets({ sets, conventions, settings, recaps });
   const isRecent = (/** @type {NoteSet} */ s) => s.ms >= nowMs - recaps.lateMs;
   result.skipped = skipped.filter((s) => isRecent(s.set)).map((s) => ({ title: s.set.title, reason: s.reason }));
 
@@ -292,12 +292,9 @@ export async function runCallRecaps({
     });
   }
 
-  /**
-   * One short post for the team about a call: the standup's action items, or an older client's recap.
-   * @param {{ set: NoteSet, kind: 'standup' | 'short', what: string, channelId: string, write: (notes: string) => Promise<string> }} args
-   */
-  const postShort = async ({ set, kind, what, channelId, write }) => {
-    if (!isRecent(set) || nowMs < set.ms + recaps.waitMs) return;
+  // A client only on the older list: one short recap, for the team.
+  for (const { set, name, channelId } of only?.length ? [] : older) {
+    if (!isRecent(set) || nowMs < set.ms + recaps.waitMs) continue;
     await attempt(sourceId(set), set.title, async () => {
       const where = settings.dryRun ? settings.testChannel : channelId;
       const target = { client, conventions, settings, channelId: where, noticeChannel: channelId };
@@ -309,36 +306,25 @@ export async function runCallRecaps({
             channelId: where,
             oldestTs,
             eventType: RECAP_EVENT,
-            match: (p) => p.kind === kind && p.sources === sourceId(set),
+            match: (p) => p.kind === 'short' && p.sources === sourceId(set),
           })
         ).length > 0;
       if (deliver && (await isPosted())) return true;
       const notes = readNotes(set);
       if (!notes) return false;
-      const text = (await write(notes.text)).trim();
-      if (!text) throw new Error(`${what} came back empty`);
-      const entry = { title: set.title, what, channel: where, text, sent: false };
+      const meeting = { displayName: name, title: set.title, headerText: '', notesText: notes.text };
+      const text = (await summarizeMeeting(meeting, { conventions, query: queryFn })).trim();
+      if (!text) throw new Error('the short recap came back empty');
+      const entry = { name, title: set.title, text, sent: false };
       if (deliver) {
         if (await isPosted()) return true;
-        await postToTeam({ ...target, text, eventType: RECAP_EVENT, payload: { kind, sources: sourceId(set) } });
+        const payload = { kind: 'short', sources: sourceId(set) };
+        await postToTeam({ ...target, text, eventType: RECAP_EVENT, payload });
         entry.sent = true;
       }
       result.short.push(entry);
       return true;
     });
-  };
-  if (!only?.length) {
-    const options = { conventions, query: queryFn };
-    for (const set of recaps.standupChannel ? standups : []) {
-      const write = (/** @type {string} */ notesText) =>
-        summarizeStandup({ title: set.title, headerText: '', notesText }, options);
-      await postShort({ set, kind: 'standup', what: 'standup action items', channelId: recaps.standupChannel, write });
-    }
-    for (const { set, name, channelId } of older) {
-      const write = (/** @type {string} */ notesText) =>
-        summarizeMeeting({ displayName: name, title: set.title, headerText: '', notesText }, options);
-      await postShort({ set, kind: 'short', what: `short ${name} recap`, channelId, write });
-    }
   }
 
   // Calls that nothing ties to a client.
@@ -414,7 +400,7 @@ export function startCallRecapScheduler(client, logger) {
       .then(({ recaps: done, short, unmatched }) => {
         if (!done.length && !short.length && !unmatched.length) return;
         logger.info(
-          `Call recaps: ${[...done.map((r) => r.key), ...short.map((r) => r.what)].join(', ') || 'none'} posted, ` +
+          `Call recaps: ${[...done.map((r) => r.key), ...short.map((r) => `${r.name} (short)`)].join(', ') || 'none'} posted, ` +
             `${unmatched.length} not matched to a client.`,
         );
       })

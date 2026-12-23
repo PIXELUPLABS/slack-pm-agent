@@ -52,7 +52,6 @@ export function recapSettings(conventions) {
     salesWords: cfg.sales_title_words || ['discovery', 'intro', 'proposal'],
     tldvChannel: conventions.tldv_sales_threads?.tldv_channel_id || '',
     salesChannel: conventions.tldv_sales_threads?.sales_channel_id || '',
-    standupChannel: meetings?.standup_channel_id || '',
     internalDomains: meetings?.internal_email_domains?.length ? meetings.internal_email_domains : ['pixelup.in'],
     ignoredTitles: meetings?.ignore_title_patterns || [],
   };
@@ -121,8 +120,8 @@ export function readNotes(set) {
 /**
  * Give every call its client, and sort out the ones that have none.
  * @param {{ sets: NoteSet[], conventions: Conventions, settings: SilenceSettings, recaps: RecapSettings }} args
- * @returns {{ skipped: Array<{ set: NoteSet, reason: string }>, standups: NoteSet[], older: Array<{ set: NoteSet, name: string, channelId: string }>, unnamed: NoteSet[] }}
- *   `standups`: our own daily ones. `older`: calls with a client that is only on the older `clients` list.
+ * @returns {{ skipped: Array<{ set: NoteSet, reason: string }>, older: Array<{ set: NoteSet, name: string, channelId: string }>, unnamed: NoteSet[] }}
+ *   `older`: calls with a client that is only on the older `clients` list.
  *   `unnamed`: calls that may deserve a "couldn't match".
  */
 export function matchNoteSets({ sets, conventions, settings, recaps }) {
@@ -132,18 +131,15 @@ export function matchNoteSets({ sets, conventions, settings, recaps }) {
   );
   const sales = new RegExp(`\\b(?:${recaps.salesWords.map(squash).filter(Boolean).join('|') || '(?!)'})\\b`, 'i');
   /** @type {ReturnType<typeof matchNoteSets>} */
-  const result = { skipped: [], standups: [], older: [], unnamed: [] };
+  const result = { skipped: [], older: [], unnamed: [] };
   for (const set of sets) {
     const skip = (/** @type {string} */ reason) => result.skipped.push({ set, reason });
     const header = { title: set.title, participantEmails: set.emails };
     const outsiders = hasExternalParticipant(header, recaps.internalDomains);
     const found = findCallClient(clients, set);
     const ignoredBy = ignoredTitlePattern(set.title, recaps.ignoredTitles);
-    if (isDailyStandupTitle(set.title)) {
-      // A client can have a daily standup too, and that one is not the whole team's business.
-      if (outsiders || found || matchClientForMeeting(conventions, header)) skip("a client's own standup");
-      else result.standups.push(set);
-    } else if (ignoredBy) skip(`an internal call ("${ignoredBy}")`);
+    if (isDailyStandupTitle(set.title)) skip('a daily standup');
+    else if (ignoredBy) skip(`an internal call ("${ignoredBy}")`);
     // With only the organizer listed, the others joined by link, and one of them may be the client.
     else if (set.emails.length > 1 && !outsiders) skip('an internal call: nobody from outside was invited');
     else if (found && !settings.clients[found].active) skip('kept out of this test');

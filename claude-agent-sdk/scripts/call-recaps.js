@@ -68,7 +68,8 @@ for (const r of result.recaps) {
   console.log(`=== ${r.name}: "${r.title}"${r.sent ? ' (posted)' : ''}`);
   console.log(`${r.notes}\n\n--- client recap\n${r.recap || `(none: ${r.problems.join(', and ')})`}\n`);
 }
-for (const r of result.short) console.log(`=== ${r.what}: "${r.title}"${r.sent ? ' (posted)' : ''}\n${r.text}\n`);
+for (const r of result.short)
+  console.log(`=== ${r.name}, short: "${r.title}"${r.sent ? ' (posted)' : ''}\n${r.text}\n`);
 for (const u of result.unmatched)
   console.log(`=== Not matched to a client: "${u.title}"${u.sent ? ' (posted)' : ''}\n`);
 for (const [label, list] of /** @type {const} */ ([
