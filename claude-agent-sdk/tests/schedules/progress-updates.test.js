@@ -27,15 +27,23 @@ import {
 
 const quiet = { info() {}, error() {} };
 const ON = { enabled: true };
+const FILES = 'https://drive.example/logo';
+const LOGO = {
+  work: 'Logo',
+  who: 'pixelup',
+  state: 'done',
+  text: 'Final files exported',
+  links: [{ words: 'final files', url: FILES }],
+};
 const ANSWER = {
   items: [
-    { work: 'Logo', who: 'pixelup', state: 'done', text: 'Final files exported' },
+    LOGO,
     { work: 'Homepage', who: 'pixelup', state: 'done', text: 'Hero finished' },
     { work: 'Pricing page', who: 'pixelup', state: 'next', text: 'Pricing page once the hero is approved.' },
   ],
   top_priority: 'Homepage design',
 };
-const FRIDAY_UPDATE = said(DESIGNER, '2026-12-18 18:00', 'UPDATE: brand guide shared, logo next.');
+const FRIDAY_UPDATE = said(DESIGNER, '2026-12-18 18:00', `UPDATE: brand guide shared, logo next. <${FILES}|Files>`);
 
 /**
  * A model that calls a message a progress update when it says "UPDATE", and always writes the same draft.
@@ -163,7 +171,11 @@ describe('posting the drafts', () => {
       ready.text,
       `<@${DESIGNER}> Tuesday update for <#${CLIENT_CHANNEL}> is ready. Check it, edit it if needed, then send it to the client.`,
     );
-    assert.ok(draft.text.startsWith('*Acme update, Tue Dec 22*\n\n*Done since Friday*\n• *Logo:*'));
+    assert.ok(
+      draft.text.startsWith(
+        `*Acme update, Tue Dec 22*\n\n*Done since Friday*\n• *Logo:* <${FILES}|Final files> exported\n`,
+      ),
+    );
     assert.ok(draft.text.endsWith('*Need from you:* Nothing right now'));
   });
 
@@ -432,7 +444,7 @@ describe('living with the silence alert', () => {
   it('gives a date only when the client was given it, and asks the designer to confirm any other', async () => {
     const answer = {
       items: [
-        { work: 'Logo', who: 'pixelup', state: 'done', text: 'Final files exported' },
+        LOGO,
         { work: 'Site', who: 'pixelup', state: 'next', text: "We'll share the site before Dec 25" },
         { work: 'Blog', who: 'pixelup', state: 'next', text: "We'll share the blog on Dec 29" },
       ],

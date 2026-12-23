@@ -1,5 +1,6 @@
 import { confirmDates, datesIn } from './draft-dates.js';
-import { plainLine } from './draft-rules.js';
+import { LINK_RULES } from './draft-links.js';
+import { orEmpty, plainLine } from './draft-rules.js';
 
 /**
  * What every client update is built from: a list of items, each with who does it and where it stands.
@@ -40,6 +41,7 @@ export const ITEM_RULES = [
   '  does: "address feedback on the icons", ticked, is "We addressed your feedback on the icons", not "finalized".',
   '- date_from: where a date in the text comes from: "client" (the client channel or a call), "internal" (only the',
   '  internal channel, the standup or the dashboard), or "" when there is no date in it.',
+  ...LINK_RULES,
   '',
   'How to decide:',
   '- Messages come grouped by conversation, with the replies under the message they answer. Read each one to its last',
@@ -70,21 +72,18 @@ const TALK =
 /** Our work, told as if it were theirs: "You're drafting the About page". */
 const THEIR_DOING = /^you(?:['’](?:re|ve|ll)| are| have| will)\b/i;
 
-/** Models write "None" as often as they leave a field empty. @param {string} s */
-export const orEmpty = (s) =>
-  /^(?:none|n\/a|nothing)(?: (?:right now|for now|yet|at the moment|needed))?\.?$/i.test(s.trim()) ? '' : s.trim();
-
 /** @param {unknown} v @returns {any[]} */
 export const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
 
 /**
  * Reads one line of the model's answer: links and pings made safe, and dates the client was not given taken out.
- * @param {{ allowedLinks: Set<string>, nameOf?: (userId: string) => string, dates: ClientDates }} args
+ * `labels: true` is for a line that has its links on it already.
+ * @param {{ allowedLinks: Set<string>, nameOf?: (userId: string) => string, labels?: boolean, dates: ClientDates }} args
  * @returns {(raw: unknown, dateFrom?: unknown) => string}
  */
-export function lineReader({ allowedLinks, nameOf, dates }) {
+export function lineReader({ allowedLinks, nameOf, labels, dates }) {
   return (raw, dateFrom) =>
-    confirmDates(orEmpty(plainLine(raw, { allowedLinks, nameOf })), {
+    confirmDates(orEmpty(plainLine(raw, { allowedLinks, nameOf, labels })), {
       known: dates.known,
       today: dates.today,
       told: !/internal/i.test(String(dateFrom || '')),

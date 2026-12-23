@@ -8,7 +8,7 @@ import { runDailyUpdates } from '../../schedules/daily-updates.js';
 import { SENT_EVENT } from '../../schedules/draft-pipeline.js';
 import { nextUpdateDay } from '../../schedules/progress-updates.js';
 import { runSilenceCheck } from '../../schedules/silence-alert.js';
-import { draftModel, written } from '../fixtures/draft-model.js';
+import { draftModel, LOGO_LINK, written } from '../fixtures/draft-model.js';
 import {
   CLIENT_CHANNEL,
   CONTACT,
@@ -38,7 +38,11 @@ function conventionsWith(over = {}, live = ['acme']) {
   };
 }
 
-const TUESDAY = said(DESIGNER, '2026-12-22 21:30', 'UPDATE: the landing page is in review.');
+const TUESDAY = said(
+  DESIGNER,
+  '2026-12-22 21:30',
+  `UPDATE: the landing page is in review. <${LOGO_LINK}|The logo> too.`,
+);
 const WORK = said(DESIGNER, '2026-12-23 15:00', 'The logo is final, starting on the homepage.');
 
 /** @param {Record<string, any[]>} [messages] */
@@ -123,8 +127,41 @@ describe('who gets a draft', () => {
     );
     assert.strictEqual(
       draft.metadata.event_payload.text,
-      "Hey team, quick update:\n• The logo is final.\n• Next, we're on the homepage.",
+      `Hey team, quick update:\n• The <${LOGO_LINK}|logo> is final.\n• Next, we're on the homepage.`,
     );
+  });
+
+  it('asks for a link when finished work has none, and holds the draft until then', async () => {
+    const slack = workspace();
+    await draftAt(slack, '2026-12-23 21:00', {
+      query: draftModel({ write: written({ done: ['The icons are drawn.'] }) }),
+    });
+    const [draft] = posts(slack);
+    assert.strictEqual(draft.metadata.event_payload.text, 'Hey team, quick update:\n• The icons are drawn [add link].');
+    assert.match(draft.text, /<#C0ACMECLNT>\. It still needs a link: reply with it, or tell me there isn't one\.$/);
+    assert.ok(!JSON.stringify(draft.blocks).includes('Approve and send'));
+  });
+
+  it('knows links from before the last update, and never one from a message with a password', async () => {
+    const icons = 'https://figma.com/design/icons';
+    const slack = workspace({
+      [CLIENT_CHANNEL]: [
+        said(DESIGNER, '2026-12-01 12:00', `Here is the <${icons}|icon set>`),
+        said(DESIGNER, '2026-12-02 12:00', '<https://dash.example/acme|Dashboard>, password: hunter2'),
+        said(CONTACT, '2026-12-03 12:00', 'We like <https://pinterest.com/board|this board>'),
+        TUESDAY,
+      ],
+    });
+    const item = { work: 'Icons', who: 'pixelup', state: 'done', text: 'The icons are drawn.' };
+    const query = draftModel({ write: { items: [{ ...item, links: [{ words: 'icons', url: icons }] }] } });
+    const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
+    assert.strictEqual(drafts[0].draft, `Hey team, quick update:\n• The <${icons}|icons> are drawn.`);
+    const prompt = asked(query);
+    assert.match(
+      prompt,
+      /\[tuesday 2026-12-01\] Here is the icon set\n {4}link: https:\/\/figma\.com\/design\/icons on the words "icon set"/,
+    );
+    assert.ok(!/hunter2|dash\.example|pinterest/.test(prompt), prompt);
   });
 
   it('only posts one a day, even after a restart', async () => {
@@ -215,7 +252,10 @@ describe('what it is written from', () => {
     await draftAt(slack, '2026-12-24 21:00', { query });
     assert.ok(asked(query).includes('homepage hero is drawn'));
     assert.ok(!asked(query).includes('starting on the homepage'), 'covered by the one before');
-    assert.match(asked(query), /last update the client got[\s\S]*The logo is final/);
+    assert.match(
+      asked(query),
+      /last update the client got[\s\S]*The <https:\/\/figma\.com\/design\/logo\|logo> is final/,
+    );
   });
 
   it('asks for a line when there is nothing, and drafts from the reply', async () => {
@@ -250,7 +290,7 @@ describe('what it is written from', () => {
       review: { fixes: [{ line: 2, text: '' }] },
     });
     const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
-    assert.strictEqual(drafts[0].draft, 'Hey team, quick update:\n• The logo is final.');
+    assert.strictEqual(drafts[0].draft, `Hey team, quick update:\n• The <${LOGO_LINK}|logo> is final.`);
   });
 
   it('never posts a draft that keeps mentioning money, hours or another client', async () => {

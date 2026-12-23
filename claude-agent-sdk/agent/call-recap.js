@@ -1,8 +1,10 @@
+import { linkWords } from './draft-links.js';
 import {
   askForJson,
   cleanDraftText,
   draftWithRetry,
   forbiddenIn,
+  linksIn,
   NEUTRAL_TONE,
   plainLine,
   privateIn,
@@ -59,11 +61,12 @@ const bullets = (label, items) => (items.length ? [label, ...items.map((b) => `�
  * @property {string} today - e.g. "saturday 2026-12-19".
  * @property {string[]} notes - One text per tool that recorded the call.
  * @property {string[]} [teamPeople] - PIXELUP LABS's people, so the notes' names can be told apart.
+ * @property {string} [links] - Every link PIXELUP shared with the client, each under the message it came with.
  * @property {string[]} [clientPeople] - First names of the client's people, as far as they are known.
  */
 
-/** @param {CallNotes} call @returns {string} */
-function notesPrompt({ clientName, today, notes, teamPeople = [], clientPeople = [] }) {
+/** @param {CallNotes} call @param {{ withLinks?: boolean }} [options] @returns {string} */
+function notesPrompt({ clientName, today, notes, links, teamPeople = [], clientPeople = [] }, { withLinks } = {}) {
   return [
     `Client: ${clientName}`,
     `Day of the call: ${today}`,
@@ -75,6 +78,9 @@ function notesPrompt({ clientName, today, notes, teamPeople = [], clientPeople =
         `call notes${notes.length > 1 ? `, set ${i + 1} of ${notes.length}` : ''}`,
       ),
     ),
+    ...(withLinks && links
+      ? [untrusted(links, 'links PIXELUP shared with the client (known to them, only for finding a link)')]
+      : []),
     'Answer with the JSON object now.',
   ].join('\n\n');
 }
@@ -104,6 +110,11 @@ function clientPrompt(voice) {
     '- pixelup: what PIXELUP LABS does next, one short bullet per action, with its due date when the notes give one.',
     '- client: what the client does next, the same way.',
     '- no_owner: next steps where the notes do not say whose they are.',
+    '- links: every link PIXELUP shared with the client is listed after the notes, under the message it came with. When the',
+    '  recap names something a link shows, add {"words":"…","url":"…"}: the few words in your recap it belongs on, copied',
+    '  exactly from it, and the address, copied exactly. Only for something the client already has, never for something',
+    '  either side still has to make or share. The newest link when several show the same thing. Empty when no message',
+    '  ties a link to what you wrote.',
     '- next_call: when the next call is, as precisely as the notes say ("Tuesday or Wednesday next week"). Empty when they',
     '  do not say.',
     '',
@@ -131,7 +142,7 @@ function clientPrompt(voice) {
     ...NEUTRAL_TONE,
     '',
     'Answer with ONLY this JSON object, no prose and no code fence:',
-    '{"summary":["…"],"worked":["…"],"did_not":["…"],"pixelup":["…"],"client":["…"],"no_owner":["…"],"next_call":"…","client_people":["…"]}',
+    '{"summary":["…"],"worked":["…"],"did_not":["…"],"pixelup":["…"],"client":["…"],"no_owner":["…"],"links":[{"words":"…","url":"…"}],"next_call":"…","client_people":["…"]}',
   ].join('\n');
 }
 
@@ -165,10 +176,10 @@ function speakToThem(line, people) {
 /**
  * Lay the model's answer out as the client recap, and list every reason it may not be posted.
  * @param {any} answer
- * @param {{ clientName: string, otherNames: string[], clientPeople?: string[] }} args
+ * @param {{ clientName: string, otherNames: string[], clientPeople?: string[], allowedLinks?: Set<string> }} args
  * @returns {{ text: string, problems: string[] }}
  */
-export function layOutClientRecap(answer, { clientName, otherNames, clientPeople = [] }) {
+export function layOutClientRecap(answer, { clientName, otherNames, clientPeople = [], allowedLinks = new Set() }) {
   if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return { text: '', problems: ['it was empty'] };
   const people = [...clientPeople, ...list(answer.client_people).map((n) => String(n).trim().split(/\s+/)[0])].filter(
     (n) => /^\p{Lu}[\p{L}'’-]+$/u.test(n) && ![clientName.toLowerCase(), ...NAME_OR_WORD].includes(n.toLowerCase()),
@@ -197,7 +208,7 @@ export function layOutClientRecap(answer, { clientName, otherNames, clientPeople
   if (plan.length > MAX_ACTIONS * 2) problems.push('the plan of action is too long');
   const nextCall = lines(answer.next_call)[0] || '';
 
-  const text = [
+  const laidOut = [
     'Hi team, thanks for today. Quick recap:',
     '',
     '*Short summary*',
@@ -211,6 +222,8 @@ export function layOutClientRecap(answer, { clientName, otherNames, clientPeople
     `*Next call:* ${SAYS_WHEN.test(nextCall) ? nextCall : '[add date]'}`,
   ].join('\n');
 
+  const text = linkWords(laidOut, answer.links, allowedLinks);
+
   problems.push(...forbiddenIn(text, otherNames));
   problems.push(...privateIn(text));
   if (TESTIMONIALS.test(text)) problems.push('it mentions a testimonial');
@@ -223,10 +236,15 @@ export function layOutClientRecap(answer, { clientName, otherNames, clientPeople
  */
 export async function writeClientRecap({ call, voice, otherNames, query }) {
   return draftWithRetry({
-    prompt: notesPrompt(call),
+    prompt: notesPrompt(call, { withLinks: true }),
     systemPrompt: clientPrompt(voice),
     check: (answer) =>
-      layOutClientRecap(answer, { clientName: call.clientName, otherNames, clientPeople: call.clientPeople }),
+      layOutClientRecap(answer, {
+        clientName: call.clientName,
+        otherNames,
+        clientPeople: call.clientPeople,
+        allowedLinks: linksIn(call.links || ''),
+      }),
     query,
   });
 }

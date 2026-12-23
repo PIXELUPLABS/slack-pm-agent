@@ -13,6 +13,7 @@ import {
   clientNames,
   DAY_MS,
   findOwnPosts,
+  linksShared,
   plainNames,
   postToTeam,
   RECAP_EVENT,
@@ -231,12 +232,27 @@ export async function runCallRecaps({
           .map((n) => n[0].toUpperCase() + n.slice(1)),
       });
 
+      /** The client recap, with links to work the client already has. Without them it is still a recap. @param {typeof ready} from */
+      const clientRecap = async (from) => {
+        const links = await linksShared({
+          reader,
+          channelId: cfg.client_channel,
+          sinceMs: first.ms,
+          timezone: settings.timezone,
+          people,
+        }).catch((e) => {
+          logger.error(`Call recap for ${key}: writing without links: ${e.message}`);
+          return '';
+        });
+        return writeClientRecap({ call: { ...callNotes(from), links }, voice, otherNames, query: queryFn });
+      };
+
       if (notesPost) {
         const used = String(notesPost.payload.sources).split(',');
         const before = ready.filter((r) => used.includes(sourceId(r.set)));
         // The bot stopped between the two messages: the second is still owed.
         if (notesPost.payload.recap === 'yes' && !posted.some((p) => p.payload.kind === 'recap')) {
-          const recap = await writeClientRecap({ call: callNotes(before), voice, otherNames, query: queryFn });
+          const recap = await clientRecap(before);
           if (!recap.text) throw new Error(`no safe client recap: ${recap.problems.join(', and ')}`);
           if ((await findPosts()).some((p) => p.payload.kind === 'recap')) return false;
           await postRecap({ key, channelId: postChannel, text: recap.text, date: day.dateKey, sources: used.join() });
@@ -276,7 +292,7 @@ export async function runCallRecaps({
       // Two separate turns: the client recap is never written next to the retainer cues.
       const [internal, recap] = await Promise.all([
         writeInternalNotes({ call: material, moments, query: queryFn }),
-        writeClientRecap({ call: material, voice, otherNames, query: queryFn }),
+        clientRecap(ready),
       ]);
       const plain = plainNames(settings, postChannel);
       const { who } = await addressees({ cfg, channelName: '', plain, people });

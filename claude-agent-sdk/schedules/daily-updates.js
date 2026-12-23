@@ -1,6 +1,5 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { writeDaily } from '../agent/daily-draft.js';
-import { inputNeeded } from '../agent/draft-rules.js';
 import { findProgressUpdates } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { isLive } from '../approvals/draft-record.js';
@@ -234,7 +233,7 @@ export async function runDailyUpdates({
         people,
       });
       const lead = written.text
-        ? `${who} here's today's update for ${where}. ${escapeMrkdwn(inputNeeded(written.text))}`.trim()
+        ? `${who} here's today's update for ${where}.`
         : written.empty
           ? `${who} I found nothing for ${cfg.name} today. Reply with one line and I'll draft it.`
           : `${who} I couldn't write a safe ${cfg.name} update today: ${escapeMrkdwn(written.problems.join(', and '))}. Reply with one line and I'll draft it from that.`;

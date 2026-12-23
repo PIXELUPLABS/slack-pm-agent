@@ -79,6 +79,20 @@ describe('the client recap', () => {
     assert.ok(!text.includes('http'), text);
   });
 
+  it('links to work the client already has, on words of the recap', () => {
+    const [shared, internal] = ['https://figma.com/design/shared', 'https://figma.com/design/internal'];
+    const links = [
+      { words: 'editorial layouts', url: shared },
+      { words: 'Circular logos', url: internal },
+      { words: 'the moodboard', url: `${shared}2` },
+    ];
+    const allowedLinks = new Set([shared, `${shared}2`]);
+    const { text } = layOutClientRecap({ ...GOOD, links }, { clientName: 'Final', otherNames: [], allowedLinks });
+    assert.match(text, /^• <https:\/\/figma\.com\/design\/shared\|Editorial layouts>$/m);
+    assert.match(text, /^• Circular logos$/m);
+    assert.ok(!/internal|shared2|\[add link\]/.test(text), text);
+  });
+
   it('rejects payments, prices, testimonials, hours, the recording tool and other clients', () => {
     for (const [line, why] of /** @type {const} */ ([
       ['Pay the remaining balance', /payments/],

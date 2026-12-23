@@ -2,6 +2,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { writeDailyFromLine } from '../agent/daily-draft.js';
 import { exactText, readReply, reviseForNews, warningsFor } from '../agent/draft-edit.js';
+import { dateNote } from '../agent/draft-rules.js';
 import { loadConventions } from '../config/index.js';
 import { zonedParts } from '../schedules/client-updates.js';
 import {
@@ -127,8 +128,9 @@ async function designerOf(d, key, channelId) {
 /** @param {string} text */
 const whatNow = (text) => {
   const gaps = gapsIn(text);
+  if (gaps.join() === '[add link]') return "It still needs a link: reply with it, or tell me there isn't one.";
   return gaps.length
-    ? `It still needs ${listed(gaps)}: reply with what goes there, or tell me to take that line out.`
+    ? `It still needs ${listed(gaps)}: reply with what goes there, or tell me to take that line out.${dateNote(gaps)}`
     : "Reply in this thread with changes, or approve it and I'll send it.";
 };
 

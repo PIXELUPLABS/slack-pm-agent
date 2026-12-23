@@ -9,7 +9,10 @@ const SHARED = 'https://figma.com/design/shared';
 const ours = (state, work, text, over = {}) => ({ work, who: 'pixelup', state, text, ...over });
 /** Something the client owes. @param {string} text @param {Record<string, any>} [over] */
 const theirs = (text, over = {}) => ({ work: 'x', who: 'client', state: 'next', text, ...over });
-const LOGO = ours('done', 'Logo', 'Final files exported.', { link: SHARED, points: [] });
+const LOGO = ours('done', 'Logo', 'Final files exported.', {
+  links: [{ words: 'final files', url: SHARED }],
+  points: [],
+});
 const NEXT = ours('next', 'Pricing page', 'Pricing page on Friday.', { date_from: 'client' });
 const GOOD = {
   items: [
@@ -56,7 +59,7 @@ describe('the update format', () => {
         '*Acme update, Tue Dec 22*',
         '',
         '*Done since Friday*',
-        '• *Logo:* Final files exported. (<https://figma.com/design/shared|link>)',
+        '• *Logo:* <https://figma.com/design/shared|Final files> exported.',
         '• *Feature pages:*',
         '    ◦ <https://figma.com/design/shared|Account Intel>',
         '    ◦ Buyer Prediction',
@@ -129,15 +132,25 @@ describe('the update format', () => {
   it('replaces links the client has not been sent, and strips pings', () => {
     const internal = 'https://figma.com/design/internal';
     const { text } = layOutItems(
-      ours('done', 'Logo', `Done: ${internal}`, { link: internal }),
-      ours('done', 'Homepage', 'Built.', { link: `<${SHARED}|Figma>` }),
-      ours('done', 'Blog', 'Built.', { link: 'the staging site' }),
+      ours('done', 'Logo', `Done: ${internal}`, { links: [{ words: 'Done', url: internal }] }),
+      ours('done', 'Homepage', 'Built.', { links: [{ words: 'Figma file', url: `<${SHARED}|Figma>` }] }),
+      ours('done', 'Blog', 'Built.', { links: ['the staging site'] }),
       theirs('<!here> <@U0CONTACT1> feedback'),
     );
     assert.ok(!text.includes('internal'), text);
-    assert.match(text, /^• \*Homepage:\* Built\. \(<https:\/\/figma\.com\/design\/shared\|link>\)$/m);
-    assert.match(text, /^• \*Blog:\* Built\. \[add link\]$/m);
+    assert.match(text, /^• \*Homepage:\* Built \(<https:\/\/figma\.com\/design\/shared\|Figma file>\)\.$/m);
+    assert.match(text, /^• \*Blog:\* Built \[add link\]\.$/m);
     assert.ok(!/<[@!]/.test(text));
+  });
+
+  it('asks once for a link when the work it shows has none', () => {
+    const { text } = layOutItems(ours('done', 'Logo', 'Drawn.'), ours('in_review', 'Hero', 'Two options.'), NEXT);
+    assert.match(text, /^• \*Hero:\* Two options\.\n\n\*See it here:\* \[add link\]\n\n\*Next\*$/m);
+    assert.ok(!layOutItems(LOGO, ours('done', 'Hero', 'Drawn.'), NEXT).text.includes('[add link]'), 'one is enough');
+    assert.ok(
+      !layOutItems(ours('in_progress', 'Logo', 'Started.'), NEXT).text.includes('[add link]'),
+      'nothing to see yet',
+    );
   });
 
   it('keeps the tone neutral: no exclamation marks and no emoji', () => {

@@ -1,16 +1,9 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-import {
-  askForJson,
-  draftWithRetry,
-  forbiddenIn,
-  linksIn,
-  NEUTRAL_TONE,
-  NEVER_MENTION,
-  plainLine,
-} from './draft-rules.js';
+import { ADD_LINK, hasLink, withLinks, withoutAddresses } from './draft-links.js';
+import { askForJson, draftWithRetry, forbiddenIn, linksIn, NEUTRAL_TONE, NEVER_MENTION } from './draft-rules.js';
 import { untrusted } from './tools/read-link.js';
-import { askAbout, ITEM_RULES, lineReader, list, orEmpty, sortItems } from './work-items.js';
+import { askAbout, ITEM_RULES, lineReader, list, sortItems } from './work-items.js';
 
 /**
  * The main client update, drafted every Tuesday and Friday (`schedules/progress-updates.js`).
@@ -25,8 +18,6 @@ import { askAbout, ITEM_RULES, lineReader, list, orEmpty, sortItems } from './wo
 /** Pieces of work under one heading, and lines under one piece of work (a set of pages, say). */
 const MAX_ITEMS = 12;
 const MAX_POINTS = 15;
-/** Longer than a name, a line gets a separate link after it. */
-const MAX_LINK_NAME = 60;
 /** The longest the team sends by hand is a little over 400. */
 const MAX_WORDS = 450;
 /** Newest first, this many of the team's messages are looked at to find the updates among them. */
@@ -98,7 +89,7 @@ export async function findProgressUpdates({ messages, query: queryFn = query }) 
 
 /**
  * Lay the model's answer out as the update, and list every reason it may not be posted.
- * @param {any} answer - `{ items: [{ work, who, state, text, date_from, ask, link, points }], top_priority }`
+ * @param {any} answer - `{ items: [{ work, who, state, text, date_from, links, ask, points }], top_priority }`
  * @param {{ headings: UpdateHeadings, allowedLinks: Set<string>, otherNames: string[], nameOf?: (userId: string) => string, dates: import('./work-items.js').ClientDates }} args
  * @returns {{ text: string, problems: string[] }}
  */
@@ -117,13 +108,6 @@ export function layOutUpdate(answer, { headings, allowedLinks, otherNames, nameO
     // Code writes this one, and only when there is nothing else to say.
     return text === ADD_DONE ? '' : text;
   };
-  /** A link the client already has becomes a short one; any other is for the designer to add. @param {unknown} raw */
-  const linkFor = (raw) => {
-    const given = typeof raw === 'string' ? orEmpty(raw) : '';
-    if (!given) return '';
-    const url = plainLine(given.match(/https?:\/\/[^\s<>|]+/i)?.[0] || '', { allowedLinks });
-    return /^https?:\S+$/i.test(url) ? ` (<${url}|link>)` : ' [add link]';
-  };
 
   /**
    * One heading and the pieces of work under it.
@@ -141,17 +125,16 @@ export function layOutUpdate(answer, { headings, allowedLinks, otherNames, nameO
       const points = list(item.points)
         .map((p) => {
           const point = line(typeof p === 'string' ? p : p?.text, item.date_from);
-          const link = linkFor(p?.link);
           // A page's name carries its own link, the way the team lists pages.
-          const url = point.length <= MAX_LINK_NAME && !/[<>|]|https?:/.test(point) && link.match(/<([^|]+)\|/)?.[1];
-          return point && `    ◦ ${url ? `<${url}|${point}>` : point + link}`;
+          return point && `    ◦ ${withLinks(point, p?.link && { words: point, url: p.link }, allowedLinks)}`;
         })
         .filter(Boolean);
       if (!text && !points.length) continue;
       if (!work) problems.push(`"${text.slice(0, 40)}" does not say which piece of work it is about`);
       if (points.length > MAX_POINTS) problems.push(`it has more than ${MAX_POINTS} lines under "${work}"`);
       count++;
-      lines.push(`• *${work}:*${text && ` ${text}`}${linkFor(item.link)}`, ...points);
+      const said = withLinks(text, item.links, allowedLinks);
+      lines.push(`• *${work}:*${said && ` ${said.trim()}`}`, ...points);
     }
     if (count > MAX_ITEMS) problems.push(`it has more than ${MAX_ITEMS} pieces of work under one heading`);
     return lines.length ? ['', `*${heading}*`, ...lines] : [];
@@ -172,12 +155,19 @@ export function layOutUpdate(answer, { headings, allowedLinks, otherNames, nameO
     problems.push(`it has more than ${MAX_ITEMS} bullets under one heading`);
   }
 
+  const inReview = section('In review', items.inReview);
+  const inProgress = section('In progress', items.inProgress);
+  // The client wants to see it: work they can look at comes with a link, or with the gap for one.
+  const noLink =
+    (done.length || inReview.length) && !hasLink([...done, ...inReview, ...inProgress, ...next, ...need].join('\n'));
+
   const text = [
     `*${headings.clientName} update, ${headings.date}*`,
     // Nothing finished is for the designer to fill in, never for the model to pad.
     ...(done.length ? done : ['', `*Done since ${headings.doneSince}*`, `• ${ADD_DONE}`]),
-    ...section('In review', items.inReview),
-    ...section('In progress', items.inProgress),
+    ...inReview,
+    ...inProgress,
+    ...(noLink ? ['', `*See it here:* ${ADD_LINK}`] : []),
     '',
     '*Next*',
     ...next.map((n) => `• ${n}`),
@@ -187,7 +177,7 @@ export function layOutUpdate(answer, { headings, allowedLinks, otherNames, nameO
     ...(need.length ? ['*Need from you*', ...need.map((n) => `• ${n}`)] : ['*Need from you:* Nothing right now']),
   ].join('\n');
 
-  if (text.split(/\s+/).length > MAX_WORDS) problems.push(`it is longer than ${MAX_WORDS} words`);
+  if (withoutAddresses(text).split(/\s+/).length > MAX_WORDS) problems.push(`it is longer than ${MAX_WORDS} words`);
   problems.push(...forbiddenIn(text, otherNames));
   return { text, problems };
 }
@@ -217,7 +207,6 @@ function buildSystemPrompt(voice) {
     '  page", "The copy for the pricing page".',
     '- ask: only for in_review: what we need to hear from the client, as a few words that stand on their own: "Which of',
     '  the two hero options to use". Do not make a separate item for that.',
-    '- link: the link to it, only when the client channel has one. Otherwise empty.',
     '- points: only when the piece of work has several parts worth naming, such as a set of pages: one short line each,',
     '  with its own link when there is one. Otherwise an empty list.',
     'Group small things about the same piece of work into one item, unless their labels differ.',
@@ -229,8 +218,6 @@ function buildSystemPrompt(voice) {
     '- Use only facts stated in the sources. Never guess, round up, or fill a gap.',
     '- The last update is what the client already knows. Do not list its items as done again. What it said was in',
     '  review, in progress, next or needed belongs here again if that is still true.',
-    '- Only use a link that appears in the client channel, copied exactly. For finished work the client has not been sent',
-    '  a link to, write [add link].',
     '',
     ...NEVER_MENTION,
     '- how we work internally: reviews, handovers, who does what',
@@ -241,7 +228,7 @@ function buildSystemPrompt(voice) {
     ...NEUTRAL_TONE,
     '',
     'Answer with ONLY this JSON object, no prose and no code fence:',
-    '{"items":[{"work":"…","proof":"…","heard":"","who":"pixelup","state":"done","text":"…","date_from":"","ask":"","link":"","points":[{"text":"…","link":""}]}],"top_priority":"…"}',
+    '{"items":[{"work":"…","proof":"…","heard":"","who":"pixelup","state":"done","text":"…","date_from":"","links":[{"words":"…","url":"…"}],"ask":"","points":[{"text":"…","link":""}]}],"top_priority":"…"}',
   ].join('\n');
 }
 
@@ -254,6 +241,7 @@ function buildSystemPrompt(voice) {
  * @property {string} dailyUpdates - Standup lines about this client only.
  * @property {string} calls - Notes of calls with this client, or empty.
  * @property {string} dashboard - The dashboard as the client sees it, or empty.
+ * @property {string} [links] - Every link PIXELUP shared with the client, each under the message it came with.
  */
 
 /**
@@ -275,6 +263,7 @@ export function buildUpdatePrompt(s, headings) {
     untrusted(s.dailyUpdates || none, 'team standup lines about this client (the client can NOT see these)'),
     s.calls ? untrusted(s.calls, 'notes of calls with the client') : '',
     s.dashboard ? untrusted(s.dashboard, 'client dashboard') : '',
+    s.links ? untrusted(s.links, 'links PIXELUP shared with the client (known to them, only for finding a link)') : '',
     'Answer with the JSON object now.',
   ]
     .filter(Boolean)
@@ -288,7 +277,7 @@ export function buildUpdatePrompt(s, headings) {
  */
 export async function writeUpdate({ sources, headings, voice, otherNames, nameOf, dates, query: queryFn }) {
   // The last update was posted in the client channel too, so its links are already shared.
-  const allowedLinks = linksIn(`${sources.clientChannel}\n${sources.lastUpdate}`);
+  const allowedLinks = linksIn(`${sources.clientChannel}\n${sources.lastUpdate}\n${sources.links || ''}`);
   return draftWithRetry({
     prompt: buildUpdatePrompt(sources, headings),
     systemPrompt: buildSystemPrompt(voice),

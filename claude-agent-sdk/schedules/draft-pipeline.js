@@ -54,6 +54,10 @@ const THREAD_START = 5;
 const THREAD_END = 25;
 /** A thread this old can still get its last word today. */
 const THREAD_SCAN_MS = 30 * DAY_MS;
+/** The review file of three weeks ago is still the review file: links are looked for further back than news. */
+const LINK_LOOKBACK_MS = 45 * DAY_MS;
+const MAX_LINK_MESSAGES = 25;
+const MAX_LINK_MESSAGE_CHARS = 450;
 
 /** `{x}-internal` channels that belong to the team, not to a client called x. */
 const TEAM_CHANNEL_KEYS = new Set(['pixelup', 'design-engineering', 'content']);
@@ -557,6 +561,44 @@ async function dashboardFor({ key, conventions, getView, logger }) {
 }
 
 /**
+ * Every link PIXELUP shared in a client channel, each under the message it came with, so a draft can link to work the
+ * client already has. Oldest first; a link shared again counts from the last time. Messages with a password are left out.
+ * @param {{ reader: WebClient, channelId: string, sinceMs: number, timezone: string, people: People }} args - `sinceMs`: where the draft's news starts.
+ * @returns {Promise<string>}
+ */
+export async function linksShared({ reader, channelId, sinceMs, timezone, people }) {
+  const { messages } = await fetchChannelHistory(reader, channelId, {
+    limit: HISTORY_LIMIT,
+    sinceDate: new Date(sinceMs - LINK_LOOKBACK_MS).toISOString(),
+  });
+  const LINK = /<(https?:\/\/[^|>]+)(?:\|([^>]*))?>/g;
+  /** @type {string[]} */
+  const parts = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const m of messages.sort((a, b) => Number(b.ts) - Number(a.ts))) {
+    if (parts.length >= MAX_LINK_MESSAGES) break;
+    const said = String(m.text || '');
+    if (/\bpass(?:word|code)\b/i.test(said) || !(await people.isReal(m)) || (await people.sideOf(m)) !== 'team')
+      continue;
+    const links = [...said.matchAll(LINK)].filter(([, url]) => !seen.has(url));
+    if (!links.length) continue;
+    for (const [, url] of links) seen.add(url);
+    const { weekday, dateKey } = zonedParts(new Date(Number(m.ts) * 1000), timezone);
+    const words = said.replace(LINK, (_all, _url, label) => (label && !/^https?:|\//.test(label) ? label : '[link]'));
+    parts.unshift(
+      [
+        `[${weekday} ${dateKey}] ${words.replace(/\s+/g, ' ').trim().slice(0, MAX_LINK_MESSAGE_CHARS)}`,
+        ...links.map(
+          ([, url, label]) => `    link: ${url}${label && !/\//.test(label) ? ` on the words "${label}"` : ''}`,
+        ),
+      ].join('\n'),
+    );
+  }
+  return people.named(parts.join('\n'));
+}
+
+/**
  * What was said in a channel since a moment, one conversation at a time: each message with all its replies under
  * it, so how a request ended is read together with the request. A thread that got a reply since then is there
  * from its first message, however old that is.
@@ -641,6 +683,7 @@ async function readConversations({ reader, channelId, name, sinceMs, timezone })
  * @property {string} dailyUpdates - Standup lines about this client only.
  * @property {string} calls - Notes of calls with this client since that moment, or empty.
  * @property {string} dashboard - The dashboard as the client sees it, or empty.
+ * @property {string} links - Every link PIXELUP shared with the client, each under the message it came with.
  * @property {string[]} otherNames - Every other client's names, which a draft may not contain.
  * @property {Set<string>} knownDates - Every date the client was given, in their channel or on a call.
  */
@@ -676,6 +719,13 @@ export async function collectSources({
   const { text: clientChannel, dates } = await read(cfg.client_channel);
   const { text: internalChannel } = await read(cfg.internal_channel);
   const calls = await callNotes(key);
+  const links = await linksShared({
+    reader,
+    channelId: cfg.client_channel,
+    sinceMs,
+    timezone: settings.timezone,
+    people,
+  });
   return {
     clientChannel: await people.named(clientChannel),
     internalChannel: await people.named(internalChannel),
@@ -692,6 +742,7 @@ export async function collectSources({
       .map((c) => c.text)
       .join('\n\n'),
     dashboard: getView ? await dashboardFor({ key, conventions, getView, logger }) : '',
+    links,
     otherNames,
     knownDates: new Set([...dates, ...datesSaid(calls)]),
   };

@@ -1,12 +1,21 @@
 import { mock } from 'node:test';
 
+/** Where the client can see the logo. A test that wants it in a draft puts it in the client channel first. */
+export const LOGO_LINK = 'https://figma.com/design/logo';
+
 /**
- * The writer's answer: these lines as items of ours.
+ * The writer's answer: these lines as items of ours. What is done about the logo links to it.
  * @param {{ done?: string[], next?: string[], working_on?: string }} lines
  */
 export const written = ({ done = [], next = [], working_on = '' }) => ({
   items: [
-    ...done.map((text) => ({ work: 'x', who: 'pixelup', state: 'done', text })),
+    ...done.map((text) => ({
+      work: 'x',
+      who: 'pixelup',
+      state: 'done',
+      text,
+      links: /logo/.test(text) ? [{ words: 'logo', url: LOGO_LINK }] : [],
+    })),
     ...next.map((text) => ({ work: 'x', who: 'pixelup', state: 'next', text })),
   ],
   working_on,

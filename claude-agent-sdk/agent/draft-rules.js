@@ -257,14 +257,18 @@ export function cleanDraftText(raw, { allowedLinks, nameOf = () => '', neutral =
   return text;
 }
 
+/** Models write "None" as often as they leave a field empty. @param {string} s */
+export const orEmpty = (s) =>
+  /^(?:none|n\/a|nothing)(?: (?:right now|for now|yet|at the moment|needed))?\.?$/i.test(s.trim()) ? '' : s.trim();
+
 /**
  * One plain line of the model's text, for drafts whose headings and bullets are written by code.
  * @param {unknown} raw
- * @param {{ allowedLinks?: Set<string>, nameOf?: (userId: string) => string }} [args]
+ * @param {{ allowedLinks?: Set<string>, nameOf?: (userId: string) => string, labels?: boolean }} [args]
  * @returns {string}
  */
-export function plainLine(raw, { allowedLinks = new Set(), nameOf } = {}) {
-  return cleanDraftText(typeof raw === 'string' ? raw.replace(/\*/g, '') : '', { allowedLinks, nameOf })
+export function plainLine(raw, { allowedLinks = new Set(), nameOf, labels } = {}) {
+  return cleanDraftText(typeof raw === 'string' ? raw.replace(/\*/g, '') : '', { allowedLinks, nameOf, labels })
     .replace(/\s+/g, ' ')
     .replace(/^•\s*/, '')
     .trim();
@@ -310,6 +314,10 @@ export function gapsIn(text) {
   return [...new Set(text.match(/\[(?:add|confirm)\b[^\]]*\]/gi) || [])];
 }
 
+/** What "[confirm date]" is, when it is among the gaps. @param {string[]} gaps */
+export const dateNote = (gaps) =>
+  gaps.some((g) => /confirm/i.test(g)) ? ' [confirm date] is a date I only found in our internal channels.' : '';
+
 /**
  * What the designer has to fill in before a draft can go out, in words, or '' when it is complete.
  * @param {string} text
@@ -318,11 +326,8 @@ export function gapsIn(text) {
 export function inputNeeded(text) {
   const gaps = gapsIn(text);
   if (!gaps.length) return '';
-  const internal = gaps.some((g) => /confirm/i.test(g))
-    ? ' [confirm date] is a date I only found in our internal channels.'
-    : '';
   const all = gaps.length > 1 ? `${gaps.slice(0, -1).join(', ')} and ${gaps[gaps.length - 1]}` : gaps[0];
-  return `It needs your input first: fill in ${all}.${internal}`;
+  return `It needs your input first: fill in ${all}.${dateNote(gaps)}`;
 }
 
 // ---- Asking the model -----------------------------------------------------------------------------

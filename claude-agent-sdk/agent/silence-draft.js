@@ -1,7 +1,16 @@
 import { datesIn } from './draft-dates.js';
-import { cleanDraftText, draftWithRetry, forbiddenIn, linksIn, NEUTRAL_TONE, NEVER_MENTION } from './draft-rules.js';
+import { askForLink, hasLink, withLinks } from './draft-links.js';
+import {
+  cleanDraftText,
+  draftWithRetry,
+  forbiddenIn,
+  linksIn,
+  NEUTRAL_TONE,
+  NEVER_MENTION,
+  orEmpty,
+} from './draft-rules.js';
 import { untrusted } from './tools/read-link.js';
-import { askAbout, ITEM_RULES, inSentence, lineReader, orEmpty, sortItems } from './work-items.js';
+import { askAbout, ITEM_RULES, inSentence, lineReader, sortItems } from './work-items.js';
 
 /**
  * The client update a silence alert carries (`schedules/silence-alert.js`): one toolless model turn lists the
@@ -22,7 +31,7 @@ const sentence = (s) => `${s[0].toUpperCase()}${s.slice(1)}${/[.?\]]$/.test(s) ?
 
 /**
  * Lay the model's answer out as the update.
- * @param {any} answer - `{ reply, items: [{ work, who, state, text, date_from, ask }], working_on, see_it_on, see_it_date_from }`
+ * @param {any} answer - `{ reply, items: [{ work, who, state, text, date_from, links, ask }], working_on, see_it_on, see_it_date_from }`
  * @param {{ firstName: string, allowedLinks: Set<string>, nameOf?: (userId: string) => string, dates: import('./work-items.js').ClientDates }} args
  * @returns {{ text: string, problems: string[] }}
  */
@@ -31,7 +40,12 @@ export function layOutSilence(answer, { firstName, ...reading }) {
   const items = sortItems(answer.items);
   const line = lineReader(reading);
   const lines = (/** @type {any[]} */ group) => [
-    ...new Set(group.map((i) => line(i.text || i.work, i.date_from)).filter(Boolean)),
+    ...new Set(
+      group
+        .map((i) => line(i.text || i.work, i.date_from))
+        .map((l, n) => l && withLinks(l, group[n].links, reading.allowedLinks))
+        .filter(Boolean),
+    ),
   ];
   const reply = line(answer.reply, answer.reply_date_from);
   const done = lines(items.done);
@@ -57,6 +71,8 @@ export function layOutSilence(answer, { firstName, ...reading }) {
     const coming = next.slice(0, 2).map(sentence);
     const dated = coming.some((n) => datesIn(n, reading.dates.today).length || /\[(?:add|confirm) date\]/.test(n));
     if (coming.length && !dated) coming[0] = `${coming[0].replace(/\.$/, '')} [add date].`;
+    // Finished work comes with a link, or with the gap for one.
+    if (!hasLink([...done, ...coming, ...need].join('\n'))) done[0] = askForLink(done[0]);
     return {
       text: [
         reply ? `Hey ${firstName}, ${reply}` : `Hey ${firstName}, quick update:`,
@@ -96,7 +112,7 @@ export function layOutSilence(answer, { firstName, ...reading }) {
  */
 export function checkDraft(raw, { firstName, allowedLinks, otherNames, nameOf }) {
   // The same spacing every time: a blank line after the greeting, and another after the Done bullets.
-  const text = cleanDraftText(raw, { allowedLinks, nameOf })
+  const text = cleanDraftText(raw, { allowedLinks, nameOf, labels: true })
     .replace(/\n+(?=\*Done:\*)/, '\n\n')
     .replace(/(\n\s*•[^\n]*)\n+(?=\*(?:Next|Need from you):\*)/, '$1\n\n');
   if (!text) return { text, problems: ['it was empty'] };
@@ -148,7 +164,6 @@ function buildSystemPrompt(voice) {
     'Facts:',
     '- Use only facts stated in the sources. Never guess, round up, or fill a gap.',
     '- Do not offer something they have turned down.',
-    '- Only use a link that appears in the client channel, copied exactly. For any other link, write [add link].',
     '',
     ...NEVER_MENTION,
     '- how we work internally: reviews, handovers, who does what',
@@ -158,7 +173,7 @@ function buildSystemPrompt(voice) {
     ...NEUTRAL_TONE,
     '',
     'Answer with ONLY this JSON object, no prose and no code fence:',
-    '{"reply":"","reply_date_from":"","items":[{"work":"…","proof":"…","heard":"","who":"pixelup","state":"done","text":"…","date_from":"","ask":""}],"working_on":"","see_it_on":"","see_it_date_from":""}',
+    '{"reply":"","reply_date_from":"","items":[{"work":"…","proof":"…","heard":"","who":"pixelup","state":"done","text":"…","date_from":"","links":[{"words":"…","url":"…"}],"ask":""}],"working_on":"","see_it_on":"","see_it_date_from":""}',
   ].join('\n');
 }
 
@@ -172,6 +187,7 @@ function buildSystemPrompt(voice) {
  * @property {string} dailyUpdates - Standup lines about this client only.
  * @property {string} calls - Notes of calls with this client, or empty.
  * @property {string} dashboard - The dashboard as the client sees it, or empty.
+ * @property {string} [links] - Every link PIXELUP shared with the client, each under the message it came with.
  * @property {string} waitingOn - The client's unanswered message, or empty.
  */
 
@@ -190,6 +206,7 @@ export function buildDraftPrompt(s) {
     untrusted(s.dailyUpdates || none, 'team standup lines about this client (the client can NOT see these)'),
     s.calls ? untrusted(s.calls, 'notes of calls with the client') : '',
     s.dashboard ? untrusted(s.dashboard, 'client dashboard') : '',
+    s.links ? untrusted(s.links, 'links PIXELUP shared with the client (known to them, only for finding a link)') : '',
     s.waitingOn
       ? untrusted(s.waitingOn, 'message from the client that the team has not answered (deal with this first)')
       : 'The client is not waiting for an answer.',
@@ -205,7 +222,7 @@ export function buildDraftPrompt(s) {
  * @returns {Promise<{ text: string, problems: string[] }>} `text` is empty when no draft passed; `problems` says why.
  */
 export async function writeDraft({ sources, voice, otherNames, nameOf, dates, query }) {
-  const allowedLinks = linksIn(sources.clientChannel);
+  const allowedLinks = linksIn(`${sources.clientChannel}\n${sources.links || ''}`);
   return draftWithRetry({
     prompt: buildDraftPrompt(sources),
     systemPrompt: buildSystemPrompt(voice),

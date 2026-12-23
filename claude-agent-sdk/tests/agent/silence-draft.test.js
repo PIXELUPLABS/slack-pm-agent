@@ -62,7 +62,8 @@ describe('checkDraft', () => {
   it('keeps a link the client channel already has, however it is written', () => {
     const links = ['<https://ultra.example/v1?a=1&amp;b=2|link>'];
     assert.match(check('Hey Noah, see https://ultra.example/v1?a=1&b=2.', { links }).text, /v1\?a=1&amp;b=2\.$/);
-    assert.match(check('Hey Noah, <https://ultra.example/v1?a=1&b=2|the site>', { links }).text, /the site: https/);
+    const { text } = check('Hey Noah, <https://ultra.example/v1?a=1&b=2|the site>', { links });
+    assert.strictEqual(text, 'Hey Noah, <https://ultra.example/v1?a=1&amp;b=2|the site>');
   });
 
   it('replaces every other link with [add link]', () => {
@@ -119,12 +120,15 @@ describe('checkDraft', () => {
 
 describe('the two shapes', () => {
   /** @param {Record<string, any>} answer */
-  const layOut = (answer) => layOutSilence(answer, { firstName: 'Noah', allowedLinks: new Set(), dates: DATES }).text;
+  const layOut = (answer) =>
+    layOutSilence(answer, { firstName: 'Noah', allowedLinks: new Set([FILES]), dates: DATES }).text;
   const done = { work: 'Logo', who: 'pixelup', state: 'done', text: 'The logo files are exported' };
+  const FILES = 'https://drive.example/logo';
+  const linked = { ...done, links: [{ words: 'logo files', url: FILES }] };
 
   it('lists what is done, what is next and what we need', () => {
     const items = [
-      done,
+      linked,
       { work: 'Homepage', who: 'pixelup', state: 'in_progress', text: "We'll share the homepage on Friday" },
       { work: 'Hero', who: 'pixelup', state: 'in_review', text: 'Two options', ask: 'Which hero option to use' },
       { work: 'Copy', who: 'client', state: 'next', text: 'The copy for the pricing page' },
@@ -134,12 +138,13 @@ describe('the two shapes', () => {
       [
         'Hey Noah, quick update:',
         '*Done:*',
-        '• The logo files are exported',
+        `• The <${FILES}|logo files> are exported`,
         "*Next:* We'll share the homepage on Friday.",
         '*Need from you:* Which hero option to use. The copy for the pricing page.',
       ].join('\n'),
     );
     assert.match(layOut({ items: [done] }), /\*Next:\* \[add what's next, and when\]$/);
+    assert.match(layOut({ items: [done] }), /^• The logo files are exported \[add link\]$/m);
   });
 
   it('asks for two things at most, and for feedback in one go', () => {
