@@ -37,6 +37,71 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  */
 
 /**
+ * @typedef {Object} SilenceClientConfig
+ * @property {string} name - What alerts and drafts call this client.
+ * @property {string} client_channel - Slack channel ID shared with the client. Only ever read.
+ * @property {string} internal_channel - Slack channel ID the alert and draft are posted in.
+ * @property {string} lead_designer - Slack user ID tagged on the alert.
+ * @property {boolean} active - false skips this client entirely.
+ * @property {string[]} [aliases] - Other names the team uses for this client.
+ * @property {string[]} [email_domains] - Who joins their calls (e.g. "final.ai"), for matching call notes to the client.
+ */
+
+/**
+ * @typedef {Object} SilenceAlertsConfig
+ * @property {boolean} [enabled]
+ * @property {boolean} [dry_run] - On unless exactly false.
+ * @property {string} test_channel
+ * @property {string[]} [test_clients] - While dry_run is on, only these clients are handled. Empty: all of them.
+ * @property {string} [daily_updates_channel]
+ * @property {string[]} [pause_dates] - YYYY-MM-DD. No checks that day, and its hours do not count as silence.
+ * @property {string[]} [days]
+ * @property {number} [start_hour] - First check of the day.
+ * @property {number} [end_hour] - Last check of the day (inclusive).
+ * @property {string} [timezone]
+ * @property {number} [silence_hours]
+ * @property {number} [active_days]
+ * @property {number} [draft_lookback_days]
+ * @property {Record<string, SilenceClientConfig>} clients
+ */
+
+/**
+ * @typedef {Object} DailyUpdatesConfig
+ * @property {boolean} [enabled]
+ * @property {string[]} [days]
+ * @property {number} [hour] - When drafts are posted. After downtime they still go out until midnight.
+ * @property {number} [minute]
+ * @property {number} [lookback_days] - The furthest back a draft reads when no earlier update is found.
+ */
+
+/**
+ * @typedef {Object} ClientSendsConfig
+ * @property {string[]} [live_clients] - Client keys whose approved drafts go to the client channel. Everyone else's stay in the test channel.
+ * @property {string[]} [approvers] - Slack user IDs who can approve or change a daily update besides the lead designer. Recaps are the lead designer's alone, except in the test channel.
+ * @property {number} [reminder_hour] - One reminder in the draft's thread. 24 is midnight, at the end of that day.
+ * @property {number} [expires_hour] - The next day, when an unapproved draft expires.
+ */
+
+/**
+ * @typedef {Object} ProgressUpdatesConfig
+ * @property {boolean} [enabled]
+ * @property {string[]} [days]
+ * @property {number} [hour] - When drafts are posted. After downtime they still go out until `reminder_hour`.
+ * @property {number} [minute]
+ * @property {number} [reminder_hour] - When the designer is followed up with if the update has not gone out yet. 24 is midnight, at the end of that day.
+ * @property {number} [lookback_days] - How far back to look for the last update the client got.
+ */
+
+/**
+ * @typedef {Object} CallRecapsConfig
+ * @property {boolean} [enabled]
+ * @property {number} [wait_minutes] - How long after the first notes to wait for the other tool's.
+ * @property {number} [late_hours] - How long the other tool's notes may still arrive and be added in the thread.
+ * @property {string[]} [also_tag] - Slack user IDs tagged on every recap besides the lead designer.
+ * @property {string[]} [sales_title_words] - A tl;dv title with one of these, naming no client, is a sales call.
+ */
+
+/**
  * @typedef {Object} Conventions
  * @property {{ name: string, voice: string }} agency
  * @property {{ task_name_format: string, priorities: Record<string, number>, default_priority: string, statuses: string[], default_status: string, qa_statuses?: string[], qa_default_status?: string, project_stage_field?: { id: string, options: Record<string, string> } }} clickup
@@ -49,6 +114,11 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {{ enabled?: boolean, recipient_slack_id?: string, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, monday_lookback_hours?: number, thread_scan_hours?: number, internal_channels?: string[], weekly_review?: { enabled?: boolean, day?: string, lookback_hours?: number, thread_scan_hours?: number } }} [daily_brief] - Morning founder brief from internal channels; `weekly_review` turns one weekday into a week-in-review instead.
  * @property {{ enabled?: boolean, channel_id: string, standup_channel_id?: string, internal_email_domains?: string[], ignore_title_patterns?: string[] }} [meeting_transcripts] - Fireflies transcript → internal recap automation, with daily standup action items routed separately.
  * @property {{ enabled?: boolean, days?: string[], hour?: number, minute?: number, timezone?: string, lookback_hours?: number, projects?: Record<string, { client_channel: string, internal_channel: string }> }} [dashboard_sync] - Daily: each client dashboard reads its client's `{client}-pixelup` channel (`client_channel`) and gets one card, a summary plus proposed changes, posted in its `{key}-internal` channel (`internal_channel`). Each is a name or ID. Never posts in the client channel.
+ * @property {SilenceAlertsConfig} [silence_alerts] - When a client channel has had no real message for `silence_hours` counted hours (weekends and `pause_dates` excluded), drafts the client update and posts it in that client's internal channel for the lead designer to send. `dry_run` (on unless exactly false) sends everything to `test_channel` instead, pinging nobody.
+ * @property {ProgressUpdatesConfig} [progress_updates] - Drafts the main client update on the configured days and posts it in each client's internal channel, then reminds the lead designer once at `reminder_hour`. Clients, `dry_run`, `test_channel`, `pause_dates` and timezone all come from `silence_alerts`. Not to be confused with `client_updates`, the older ClickUp-based drafts (off).
+ * @property {DailyUpdatesConfig} [daily_updates] - Short Monday/Wednesday/Thursday updates, drafted for approval. Clients, `dry_run`, `test_channel` and `pause_dates` come from `silence_alerts`.
+ * @property {ClientSendsConfig} [client_sends] - Who may approve daily updates and call recaps, and which clients really get them.
+ * @property {CallRecapsConfig} [call_recaps] - After a client call, posts internal notes and a client-ready recap in that client's internal channel, from the Fireflies and tl;dv notes. Clients, `dry_run` and `test_channel` come from `silence_alerts`; the notes channels from `meeting_transcripts` and `tldv_sales_threads`.
  * @property {{ enabled?: boolean, tldv_channel_id: string, sales_channel_id: string, lookback_days?: number, max_hours_after_call?: number }} [tldv_sales_threads] - Copies each tl;dv call-notes post from `tldv_channel_id` into the thread of the matching PIXELUP Leads "A call was booked" message in `sales_channel_id`. Matched by the lead's name or business in the tl;dv title plus the booked call time; `lookback_days` bounds the #sales history read, `max_hours_after_call` how long after the call the notes may arrive.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
  */
@@ -376,6 +446,14 @@ export function validateConventions(data) {
     }
   }
 
+  if (data.silence_alerts !== undefined) problems.push(...silenceAlertProblems(data.silence_alerts, validDays));
+  if (data.call_recaps !== undefined) problems.push(...callRecapProblems(data.call_recaps, data));
+  if (data.progress_updates !== undefined) {
+    problems.push(...progressUpdateProblems(data.progress_updates, data.silence_alerts, validDays));
+  }
+  if (data.daily_updates !== undefined) problems.push(...dailyUpdateProblems(data.daily_updates, data, validDays));
+  if (data.client_sends !== undefined) problems.push(...clientSendProblems(data.client_sends, data.silence_alerts));
+
   if (data.internal_lists) {
     for (const [key, list] of Object.entries(data.internal_lists)) {
       for (const field of ['display_name', 'list_id']) {
@@ -428,6 +506,320 @@ export function validateConventions(data) {
   }
 
   return /** @type {Conventions} */ (data);
+}
+
+/**
+ * Is this a real calendar date written YYYY-MM-DD?
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isCalendarDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Everything wrong with a `silence_alerts` block. Channels are IDs only, so what is read and what is
+ * posted to can be compared exactly: no channel may be both a client's channel and a place to post.
+ * @param {any} sa
+ * @param {string[]} validDays
+ * @returns {string[]}
+ */
+function silenceAlertProblems(sa, validDays) {
+  /** @type {string[]} */
+  const problems = [];
+  if (!sa || typeof sa !== 'object' || Array.isArray(sa)) return ['silence_alerts must be an object when present'];
+
+  const isChannel = (/** @type {unknown} */ v) => typeof v === 'string' && /^[CG][A-Z0-9]{8,}$/.test(v);
+  const isUser = (/** @type {unknown} */ v) => typeof v === 'string' && /^[UW][A-Z0-9]{8,}$/.test(v);
+
+  for (const field of ['enabled', 'dry_run']) {
+    if (sa[field] !== undefined && typeof sa[field] !== 'boolean') {
+      problems.push(`silence_alerts.${field} must be a boolean when present`);
+    }
+  }
+  if (!isChannel(sa.test_channel)) problems.push('silence_alerts.test_channel must be a Slack channel ID');
+  if (sa.daily_updates_channel !== undefined && !isChannel(sa.daily_updates_channel)) {
+    problems.push('silence_alerts.daily_updates_channel must be a Slack channel ID when present');
+  }
+  if (sa.timezone !== undefined) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: sa.timezone });
+    } catch {
+      problems.push(`silence_alerts.timezone is not a valid timezone: "${sa.timezone}"`);
+    }
+  }
+  if (sa.days !== undefined) {
+    if (!Array.isArray(sa.days)) problems.push('silence_alerts.days must be an array when present');
+    else {
+      for (const day of sa.days) {
+        if (!validDays.includes(day)) problems.push(`silence_alerts.days contains invalid day "${day}"`);
+      }
+    }
+  }
+  if (sa.pause_dates !== undefined) {
+    if (!Array.isArray(sa.pause_dates)) problems.push('silence_alerts.pause_dates must be an array when present');
+    else {
+      // A mistyped holiday would silently not pause anything, so it stops the bot from starting instead.
+      for (const date of sa.pause_dates) {
+        if (!isCalendarDate(date))
+          problems.push(`silence_alerts.pause_dates has an invalid date "${date}" (YYYY-MM-DD)`);
+      }
+    }
+  }
+  for (const field of ['start_hour', 'end_hour']) {
+    if (sa[field] !== undefined && (!Number.isInteger(sa[field]) || sa[field] < 0 || sa[field] > 23)) {
+      problems.push(`silence_alerts.${field} must be a whole number from 0 to 23 when present`);
+    }
+  }
+  if (Number.isInteger(sa.start_hour) && Number.isInteger(sa.end_hour) && sa.start_hour > sa.end_hour) {
+    problems.push('silence_alerts.start_hour must not be after end_hour');
+  }
+  for (const field of ['silence_hours', 'active_days', 'draft_lookback_days']) {
+    if (sa[field] !== undefined && !(Number.isFinite(sa[field]) && sa[field] > 0)) {
+      problems.push(`silence_alerts.${field} must be a positive number when present`);
+    }
+  }
+
+  if (!sa.clients || typeof sa.clients !== 'object' || Array.isArray(sa.clients)) {
+    problems.push('silence_alerts.clients must be an object of client key → channels and lead designer');
+    return problems;
+  }
+  const known = ['name', 'client_channel', 'internal_channel', 'lead_designer', 'active', 'aliases', 'email_domains'];
+  /** @type {Map<string, string>} */
+  const domains = new Map();
+  for (const [key, entry] of Object.entries(sa.clients)) {
+    const at = `silence_alerts.clients.${key}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      problems.push(`${at} must be an object`);
+      continue;
+    }
+    const c = /** @type {any} */ (entry);
+    if (typeof c.name !== 'string' || !c.name.trim()) problems.push(`${at}.name must be a string`);
+    for (const field of ['client_channel', 'internal_channel']) {
+      if (!isChannel(c[field])) problems.push(`${at}.${field} must be a Slack channel ID`);
+    }
+    if (!isUser(c.lead_designer)) problems.push(`${at}.lead_designer must be a Slack user ID`);
+    if (typeof c.active !== 'boolean') problems.push(`${at}.active must be true or false`);
+    if (
+      c.aliases !== undefined &&
+      (!Array.isArray(c.aliases) || c.aliases.some((/** @type {any} */ a) => typeof a !== 'string' || !a.trim()))
+    ) {
+      problems.push(`${at}.aliases must be an array of strings when present`);
+    }
+    if (c.email_domains !== undefined) {
+      if (!Array.isArray(c.email_domains)) problems.push(`${at}.email_domains must be an array when present`);
+      else {
+        for (const domain of c.email_domains) {
+          if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) {
+            problems.push(`${at}.email_domains has an invalid domain "${domain}" (lowercase, like "final.ai")`);
+          } else if (domains.has(domain)) {
+            problems.push(`${at} and ${domains.get(domain)} share the email domain "${domain}"`);
+          } else domains.set(domain, key);
+        }
+      }
+    }
+    for (const field of Object.keys(c)) {
+      if (!known.includes(field)) problems.push(`${at} has an unknown setting "${field}"`);
+    }
+  }
+
+  if (sa.test_clients !== undefined) {
+    if (!Array.isArray(sa.test_clients)) problems.push('silence_alerts.test_clients must be an array when present');
+    else {
+      for (const key of sa.test_clients) {
+        if (!sa.clients[key]) problems.push(`silence_alerts.test_clients has an unknown client "${key}"`);
+      }
+    }
+  }
+
+  const entries = Object.entries(/** @type {Record<string, any>} */ (sa.clients));
+  /** @type {Map<string, string>} */
+  const clientChannels = new Map();
+  for (const [key, c] of entries) {
+    if (!isChannel(c?.client_channel)) continue;
+    const other = clientChannels.get(c.client_channel);
+    if (other) problems.push(`silence_alerts.clients.${key} and ${other} share the same client_channel`);
+    clientChannels.set(c.client_channel, key);
+  }
+  for (const [key, c] of entries) {
+    if (clientChannels.has(c?.internal_channel)) {
+      problems.push(`silence_alerts.clients.${key}.internal_channel is a client channel; alerts never go there`);
+    }
+  }
+  if (clientChannels.has(sa.test_channel)) {
+    problems.push('silence_alerts.test_channel is a client channel; alerts never go there');
+  }
+  return problems;
+}
+
+/**
+ * Everything wrong with a `progress_updates` block.
+ * @param {any} pu
+ * @param {any} sa - `silence_alerts`, which holds the clients and the dry run setting it relies on.
+ * @param {string[]} validDays
+ * @returns {string[]}
+ */
+function progressUpdateProblems(pu, sa, validDays) {
+  if (!pu || typeof pu !== 'object' || Array.isArray(pu)) return ['progress_updates must be an object when present'];
+  /** @type {string[]} */
+  const problems = [];
+  if (!sa) problems.push('progress_updates needs silence_alerts: its clients, dry_run and pause_dates are used');
+  if (pu.enabled !== undefined && typeof pu.enabled !== 'boolean') {
+    problems.push('progress_updates.enabled must be a boolean when present');
+  }
+  if (pu.days !== undefined) {
+    if (!Array.isArray(pu.days) || !pu.days.length) problems.push('progress_updates.days must be a non-empty array');
+    else {
+      for (const day of pu.days) {
+        if (!validDays.includes(day)) problems.push(`progress_updates.days contains invalid day "${day}"`);
+      }
+    }
+  }
+  for (const [field, max] of /** @type {const} */ ([
+    ['hour', 23],
+    ['minute', 59],
+    ['reminder_hour', 24],
+  ])) {
+    if (pu[field] !== undefined && (!Number.isInteger(pu[field]) || pu[field] < 0 || pu[field] > max)) {
+      problems.push(`progress_updates.${field} must be a whole number from 0 to ${max} when present`);
+    }
+  }
+  if ((pu.reminder_hour ?? 24) <= (pu.hour ?? 21)) {
+    problems.push('progress_updates.reminder_hour must be after hour');
+  }
+  if (pu.lookback_days !== undefined && !(Number.isFinite(pu.lookback_days) && pu.lookback_days >= 7)) {
+    problems.push('progress_updates.lookback_days must be at least 7 when present');
+  }
+  for (const field of ['clients', 'dry_run', 'pause_dates', 'test_channel']) {
+    if (pu[field] !== undefined) problems.push(`progress_updates.${field} belongs in silence_alerts, which both use`);
+  }
+  return problems;
+}
+
+/**
+ * @param {any} du
+ * @param {any} data - The whole config: these run on `silence_alerts`' clients, beside `progress_updates`.
+ * @param {string[]} validDays
+ * @returns {string[]}
+ */
+function dailyUpdateProblems(du, data, validDays) {
+  if (!du || typeof du !== 'object' || Array.isArray(du)) return ['daily_updates must be an object when present'];
+  /** @type {string[]} */
+  const problems = [];
+  if (!data.silence_alerts) {
+    problems.push('daily_updates needs silence_alerts: its clients, dry_run and pause_dates are used');
+  }
+  if (!data.client_sends) problems.push('daily_updates needs client_sends: it says who may approve them');
+  if (du.enabled !== undefined && typeof du.enabled !== 'boolean') {
+    problems.push('daily_updates.enabled must be a boolean when present');
+  }
+  if (du.days !== undefined) {
+    if (!Array.isArray(du.days) || !du.days.length) problems.push('daily_updates.days must be a non-empty array');
+    else {
+      const taken = data.progress_updates?.days || ['tuesday', 'friday'];
+      for (const day of du.days) {
+        if (!validDays.includes(day)) problems.push(`daily_updates.days contains invalid day "${day}"`);
+        else if (taken.includes(day)) problems.push(`daily_updates.days has ${day}, which already has the main update`);
+      }
+    }
+  }
+  for (const [field, max] of /** @type {const} */ ([
+    ['hour', 23],
+    ['minute', 59],
+  ])) {
+    if (du[field] !== undefined && (!Number.isInteger(du[field]) || du[field] < 0 || du[field] > max)) {
+      problems.push(`daily_updates.${field} must be a whole number from 0 to ${max} when present`);
+    }
+  }
+  if (du.lookback_days !== undefined && !(Number.isFinite(du.lookback_days) && du.lookback_days >= 1)) {
+    problems.push('daily_updates.lookback_days must be at least 1 when present');
+  }
+  for (const field of ['clients', 'dry_run', 'pause_dates', 'test_channel']) {
+    if (du[field] !== undefined) problems.push(`daily_updates.${field} belongs in silence_alerts, which both use`);
+  }
+  return problems;
+}
+
+/**
+ * @param {any} cs
+ * @param {any} sa
+ * @returns {string[]}
+ */
+function clientSendProblems(cs, sa) {
+  if (!cs || typeof cs !== 'object' || Array.isArray(cs)) return ['client_sends must be an object when present'];
+  /** @type {string[]} */
+  const problems = [];
+  if (!sa) problems.push('client_sends needs silence_alerts: its clients and dry_run are used');
+  if (cs.live_clients !== undefined) {
+    if (!Array.isArray(cs.live_clients)) problems.push('client_sends.live_clients must be an array when present');
+    else {
+      // A mistyped client would look live and never get anything.
+      for (const key of cs.live_clients) {
+        if (!sa?.clients?.[key]) problems.push(`client_sends.live_clients has an unknown client "${key}"`);
+      }
+    }
+  }
+  if (
+    cs.approvers !== undefined &&
+    (!Array.isArray(cs.approvers) || cs.approvers.some((/** @type {any} */ u) => !/^[UW][A-Z0-9]{8,}$/.test(u)))
+  ) {
+    problems.push('client_sends.approvers must be an array of Slack user IDs when present');
+  }
+  for (const [field, max] of /** @type {const} */ ([
+    ['reminder_hour', 24],
+    ['expires_hour', 23],
+  ])) {
+    if (cs[field] !== undefined && (!Number.isInteger(cs[field]) || cs[field] < 0 || cs[field] > max)) {
+      problems.push(`client_sends.${field} must be a whole number from 0 to ${max} when present`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Everything wrong with a `call_recaps` block.
+ * @param {any} cr
+ * @param {any} data - The whole config: the clients and both notes channels are set elsewhere in it.
+ * @returns {string[]}
+ */
+function callRecapProblems(cr, data) {
+  if (!cr || typeof cr !== 'object' || Array.isArray(cr)) return ['call_recaps must be an object when present'];
+  /** @type {string[]} */
+  const problems = [];
+  if (!data.silence_alerts) problems.push('call_recaps needs silence_alerts: its clients and dry_run are used');
+  if (!data.meeting_transcripts?.channel_id && !data.tldv_sales_threads?.tldv_channel_id) {
+    problems.push('call_recaps needs meeting_transcripts.channel_id or tldv_sales_threads.tldv_channel_id');
+  }
+  if (cr.enabled !== undefined && typeof cr.enabled !== 'boolean') {
+    problems.push('call_recaps.enabled must be a boolean when present');
+  }
+  for (const [field, max] of /** @type {const} */ ([
+    ['wait_minutes', 120],
+    ['late_hours', 72],
+  ])) {
+    if (cr[field] !== undefined && !(Number.isFinite(cr[field]) && cr[field] >= 0 && cr[field] <= max)) {
+      problems.push(`call_recaps.${field} must be a number from 0 to ${max} when present`);
+    }
+  }
+  if (
+    cr.also_tag !== undefined &&
+    (!Array.isArray(cr.also_tag) || cr.also_tag.some((/** @type {any} */ u) => !/^[UW][A-Z0-9]{8,}$/.test(u)))
+  ) {
+    problems.push('call_recaps.also_tag must be an array of Slack user IDs when present');
+  }
+  if (
+    cr.sales_title_words !== undefined &&
+    (!Array.isArray(cr.sales_title_words) ||
+      cr.sales_title_words.some((/** @type {any} */ w) => typeof w !== 'string' || !w.trim()))
+  ) {
+    problems.push('call_recaps.sales_title_words must be an array of strings when present');
+  }
+  for (const field of ['clients', 'dry_run', 'test_channel']) {
+    if (cr[field] !== undefined) problems.push(`call_recaps.${field} belongs in silence_alerts, which both use`);
+  }
+  return problems;
 }
 
 /**

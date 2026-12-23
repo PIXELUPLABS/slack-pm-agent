@@ -1,6 +1,8 @@
 import { handleAppHomeOpened } from './app-home-opened.js';
 import { handleAppMentioned } from './app-mentioned.js';
+import { handleClientReplyNotice } from './client-reply-notice.js';
 import { handleClientResponseAck, handleClientResponseWatchdog } from './client-response-watchdog.js';
+import { handleDraftReply } from './draft-replies.js';
 import { handleMeetingTranscript } from './meeting-transcript.js';
 import { handleMessage } from './message.js';
 import { handleTldvSalesThread } from './tldv-sales-thread.js';
@@ -26,6 +28,13 @@ export function register(app) {
   // booked" thread in #sales. It filters to the configured tl;dv channel and
   // bot posts only, so it never collides with the listeners above.
   app.event('message', (eventArgs) => handleTldvSalesThread(eventArgs));
+  // Separate message listener: an approver's reply in the thread of a draft
+  // that waits for approval (daily update, call recap). It ignores every
+  // other thread, and handleAppMentioned stays out of these.
+  app.event('message', (eventArgs) => handleDraftReply(eventArgs));
+  // Separate message listener: a client replied to the bot or tagged it. The
+  // bot never answers; the designer gets a link in the internal channel.
+  app.event('message', (eventArgs) => handleClientReplyNotice(eventArgs));
   // A team member reacting (thumbs-up, check mark, …) on the tracked client
   // message acknowledges it the same as a reply — clears the pending entry
   // so the watchdog scheduler never reminds on it.

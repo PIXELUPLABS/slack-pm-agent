@@ -1,6 +1,7 @@
 import { summarizeMeeting, summarizeStandup } from '../../agent/meeting-summary.js';
 import { loadConventions } from '../../config/index.js';
 import { canBotPostInChannel } from '../../config/resolver.js';
+import { newRecapFor } from '../../schedules/call-matching.js';
 
 /**
  * Meeting-transcript automation.
@@ -314,9 +315,21 @@ export async function handleMeetingTranscript(args, injected = {}) {
       return;
     }
 
+    // The newer recaps (schedules/call-recaps.js) take over their clients once dry run is off.
+    const newRecap = newRecapFor(conventions, { title: header.title, emails: header.participantEmails });
+    if (newRecap?.live) {
+      remember(dedupeKey);
+      logger.info(`Meeting transcript left to the call recaps — "${header.title}" (${newRecap.key}).`);
+      return;
+    }
+
     const match = matchClientForMeeting(conventions, header);
     remember(dedupeKey);
 
+    if (!match && newRecap) {
+      logger.info(`Meeting transcript "${header.title}" is recapped in the test channel only (${newRecap.key}).`);
+      return;
+    }
     if (!match) {
       await client.chat.postMessage({
         channel: e.channel,

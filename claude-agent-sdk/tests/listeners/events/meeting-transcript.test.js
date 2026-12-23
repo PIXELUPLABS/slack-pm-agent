@@ -1,5 +1,8 @@
 import assert from 'node:assert';
-import { beforeEach, describe, it, mock } from 'node:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, beforeEach, describe, it, mock } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // Hermetic: use the test fixture, never the real checked-in conventions.
@@ -215,7 +218,7 @@ describe('handleMeetingTranscript', () => {
   });
 
   it('warns in-thread when the client cannot be identified', async () => {
-    const header = ['Title: Mystery Co <> PIXELUPLABS', 'Participants: krish@pixelup.in, a@mystery.co'].join('\n');
+    const header = ['Title: Mystery Co <> PIXELUPLABS', 'Participants: lead@pixelup.in, a@mystery.co'].join('\n');
     const client = makeClient(header, NOTES);
     await handleMeetingTranscript({ client, event: makeEvent(), logger }, { summarize });
 
@@ -333,5 +336,61 @@ describe('ignoredTitlePattern', () => {
     assert.strictEqual(ignoredTitlePattern('Daily Standup', []), null);
     assert.strictEqual(ignoredTitlePattern('Daily Standup', undefined), null);
     assert.strictEqual(ignoredTitlePattern('', PATTERNS), null);
+  });
+});
+
+describe('leaving calls to the newer recaps', () => {
+  const FIXTURE = /** @type {string} */ (process.env.CONVENTIONS_PATH);
+  const dir = mkdtempSync(join(tmpdir(), 'recaps-'));
+  after(() => {
+    process.env.CONVENTIONS_PATH = FIXTURE;
+    resetConventionsCache();
+    rmSync(dir, { recursive: true });
+  });
+  /** @param {{ dry_run: boolean }} settings */
+  async function transcript({ dry_run }, header = CLIENT_HEADER) {
+    const listed = (/** @type {string} */ name, /** @type {string} */ id, /** @type {string} */ domain) => ({
+      name,
+      client_channel: `C0${id}CLNT`,
+      internal_channel: `C0${id}INTL`,
+      lead_designer: 'U0DESIGNER',
+      active: true,
+      email_domains: [domain],
+    });
+    const config = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+    config.call_recaps = { enabled: true };
+    config.silence_alerts = {
+      dry_run,
+      test_channel: 'C0TESTCHAN',
+      clients: { example: listed('Example', 'EXMP', 'example.com'), final: listed('Final', 'FINL', 'final.ai') },
+    };
+    process.env.CONVENTIONS_PATH = join(dir, 'conventions.json');
+    writeFileSync(process.env.CONVENTIONS_PATH, JSON.stringify(config));
+    resetConventionsCache();
+    resetProcessed();
+    const client = makeClient(header, NOTES);
+    const logger = { info: mock.fn(), error: mock.fn() };
+    const summarize = mock.fn(async () => 'Short recap');
+    await handleMeetingTranscript(/** @type {any} */ ({ client, event: makeEvent(), logger }), { summarize });
+    assert.strictEqual(logger.error.mock.callCount(), 0);
+    return client.chat.postMessage.mock.calls.map((/** @type {any} */ c) => c.arguments[0].channel);
+  }
+  const FINAL_HEADER = 'Title: Final PIXELUPLABS\nParticipants: lead@pixelup.in, omar@final.ai';
+
+  it('keeps the short recap while they are in dry run', async () => {
+    assert.deepStrictEqual(await transcript({ dry_run: true }), [INTERNAL_CHANNEL]);
+  });
+
+  it('posts nothing for their clients once they are live', async () => {
+    assert.deepStrictEqual(await transcript({ dry_run: false }), []);
+  });
+
+  it('does not say it could not match a client only they know', async () => {
+    assert.deepStrictEqual(await transcript({ dry_run: true }, FINAL_HEADER), []);
+  });
+
+  it('still says so for everyone else', async () => {
+    const mystery = 'Title: Mystery Co\nParticipants: lead@pixelup.in, a@mystery.co';
+    assert.deepStrictEqual(await transcript({ dry_run: false }, mystery), [TRANSCRIPT_CHANNEL]);
   });
 });

@@ -55,6 +55,18 @@ npm run brief -- --dm U09RKSU0QSX   # preview someone else's brief; "Needs you" 
 npm run dashboard-sync:coverage   # Which client channel feeds each dashboard, and which internal channel gets its card? (free)
 npm run dashboard-sync            # Build today's dashboard cards and print them (sends nothing, changes nothing)
 npm run dashboard-sync -- --only ultra --send # ...one dashboard, and post its card in #ultra-internal (never in the client channel; a lead still has to approve)
+npm run silence-alert:coverage    # Which channels of the 24-hour silence alert is the bot missing from? (free)
+npm run silence-alert             # Check every client for silence and print the alerts and drafts (sends nothing)
+npm run silence-alert -- --only greptile --send # ...one client, and post it in the test channel (only while dry_run is on)
+npm run progress-updates          # Draft today's Tuesday/Friday client updates and print them (sends nothing)
+npm run progress-updates -- --as-of "2026-12-22 21:00" --only cypen,pvx # ...as if it were then (IST), ignoring everything later
+npm run progress-updates -- --send       # ...and post them in the test channel (only while silence_alerts.dry_run is on)
+npm run progress-updates -- --reminder   # The midnight follow-up, for drafts already posted that day
+npm run call-recaps               # Recap client calls from the last day and print them (sends nothing)
+npm run call-recaps -- --as-of "2026-12-19 22:55" --only final # ...as if it were then (IST), one client
+npm run call-recaps -- --send            # ...and post them in the test channel (only while silence_alerts.dry_run is on)
+npm run daily-updates             # Draft today's Mon/Wed/Thu client updates and print them (sends nothing)
+npm run daily-updates -- --only pvx --send # ...one client, and post it in the test channel (only while silence_alerts.dry_run is on)
 npm run lint         # Biome lint and format check
 npm run lint:fix     # Auto-fix lint and format issues
 npm run check        # Type check JavaScript with tsc (checkJs)
@@ -86,12 +98,12 @@ npm test             # Run all tests
 | Directory | Purpose |
 |-----------|---------|
 | `agent/` | `pixelup.js` (agent + system prompt) and `tools/` (tool factories) |
-| `approvals/` | Proposal store, Block Kit card builder, deterministic executor |
+| `approvals/` | Proposal store, Block Kit card builder, deterministic executor; client drafts with their versions, buttons and thread replies (`draft-record.js`, `draft-thread.js`), and the only code that posts in a client channel (`client-send.js`) |
 | `config/` | `conventions.json` (non-derivable conventions + per-client overrides), validated loader/helpers, and `resolver.js` (runtime channel↔client and client→ClickUp resolution, memoized) |
 | `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`) |
 | `scripts/` | `authorize-mcp.js` — one-time interactive OAuth flow (also prints the server's real tool names) |
 | `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` (`events/tldv-sales-thread.js` copies tl;dv call notes into the matching #sales booking thread) |
-| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); Tue/Fri client-update draft scheduler; weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
+| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); hourly 24-hour silence alert with a drafted client update (`silence-alert.js`, drafting in `agent/silence-draft.js`); main client update drafted every Tuesday and Friday (`progress-updates.js`, drafting in `agent/update-draft.js`); call recaps from Fireflies and tl;dv notes (`call-recaps.js`, client matching in `call-matching.js`, reading in `call-notes.js`, writing in `agent/call-recap.js`); short client update on Mon/Wed/Thu (`daily-updates.js`, writing in `agent/daily-draft.js`); what those share: reading and posting (`draft-pipeline.js`), start times (`due-runs.js`), who owns what and which dates are safe (`agent/work-items.js`, `agent/draft-dates.js`), wording (`agent/draft-rules.js`); older ClickUp-based Tue/Fri drafts (`client-updates.js`, off); weekday founder brief and Monday weekly review (`daily-brief.js`, two modes off one pipeline) |
 | `thread-context/` | `SessionStore` for Claude session IDs |
 
 ### Agent Layer
@@ -117,7 +129,7 @@ The store uses a `Map` keyed by `${channelId}:${threadTs}` with TTL-based cleanu
 
 ### Permission & safety gates (in code, never in the prompt)
 
-- `listeners/events/*` drop any event in a client-facing channel — the bot never posts there. The check is `canBotPostInChannel` (`config/resolver.js`): by channel name (`{client}-pixelup`), not by config ID, and fail-closed on an unidentifiable channel. Requires `channels:read`/`groups:read`
+- `listeners/events/*` drop any event in a client-facing channel — the bot never posts there, except an approved draft through `approvals/client-send.js`. The check is `canBotPostInChannel` (`config/resolver.js`): by channel name (`{client}-pixelup`), not by config ID, and fail-closed on an unidentifiable channel. Requires `channels:read`/`groups:read`
 - Writes need a registered client: `propose_*` refuses an unknown client key and points at `propose_client_registration` (lead-only)
 - `propose_project_scaffold` / `propose_client_update` require the `lead` role
 - Approval buttons re-check roles before executing

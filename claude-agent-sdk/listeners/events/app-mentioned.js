@@ -1,4 +1,6 @@
 import { runPixelupAgent } from '../../agent/index.js';
+import { isDraftThread } from '../../approvals/draft-record.js';
+import { holdsDrafts } from '../../approvals/draft-thread.js';
 import { loadConventions } from '../../config/index.js';
 import { canBotPostInChannel } from '../../config/resolver.js';
 import { sessionStore } from '../../thread-context/index.js';
@@ -64,6 +66,11 @@ export async function handleAppMentioned({ client, context, event, logger, say, 
     if (!post.allowed) {
       logger.info(`Ignored app_mention: ${post.reason}.`);
       return;
+    }
+
+    // In the thread of a draft that waits for approval, a reply changes the draft, tagged or not.
+    if (event.thread_ts && holdsDrafts(loadConventions(), channelId)) {
+      if (await isDraftThread({ client, channelId, rootTs: event.thread_ts })) return;
     }
 
     const threadTs = event.thread_ts || event.ts;

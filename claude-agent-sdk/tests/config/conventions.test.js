@@ -183,6 +183,107 @@ describe('validateConventions', () => {
   });
 });
 
+describe('daily_updates and client_sends', () => {
+  /** @param {any} [daily] @param {any} [sends] @param {any} [alerts] */
+  const problemsOf = (daily = {}, sends = {}, alerts = {}) => {
+    const data = {
+      ...validData(),
+      silence_alerts: {
+        test_channel: 'C0TESTCHAN',
+        clients: {
+          acme: {
+            name: 'Acme',
+            client_channel: 'C0ACMECLNT',
+            internal_channel: 'C0ACMEINTL',
+            lead_designer: 'U0DESIGNER',
+            active: true,
+          },
+        },
+        ...alerts,
+      },
+      daily_updates: { enabled: true, ...daily },
+      client_sends: { live_clients: [], approvers: ['U0FOUNDER1'], ...sends },
+    };
+    try {
+      validateConventions(data);
+      return '';
+    } catch (e) {
+      return /** @type {Error} */ (e).message;
+    }
+  };
+
+  it('accepts a full config', () => {
+    assert.strictEqual(problemsOf({ days: ['monday'], hour: 21 }, { live_clients: ['acme'], expires_hour: 12 }), '');
+    assert.strictEqual(problemsOf({}, {}, { test_clients: ['acme'] }), '');
+  });
+
+  it('refuses a client nobody listed, so a typo never looks live', () => {
+    assert.match(problemsOf({}, { live_clients: ['acmee'] }), /live_clients has an unknown client "acmee"/);
+    assert.match(problemsOf({}, {}, { test_clients: ['acmee'] }), /test_clients has an unknown client "acmee"/);
+  });
+
+  it('refuses a day that already has the main update, bad hours, and names instead of IDs', () => {
+    assert.match(problemsOf({ days: ['tuesday'] }), /already has the main update/);
+    assert.match(problemsOf({ hour: 24 }), /daily_updates\.hour/);
+    assert.match(problemsOf({}, { expires_hour: 24 }), /client_sends\.expires_hour/);
+    assert.match(problemsOf({}, { approvers: ['Daksh'] }), /client_sends\.approvers/);
+    assert.match(problemsOf({ dry_run: false }), /belongs in silence_alerts/);
+  });
+
+  it('ships with nobody live, dry run on, and only the test client', () => {
+    const { client_sends: sends, silence_alerts: alerts } = /** @type {any} */ (loadConventions());
+    assert.deepStrictEqual([sends.live_clients, alerts.dry_run, alerts.test_clients], [[], true, ['pvx']]);
+  });
+});
+
+describe('call_recaps', () => {
+  /** @param {Record<string, any>} [recaps] @param {Record<string, any>} [client] */
+  function withRecaps(recaps = {}, client = {}) {
+    const beta = {
+      name: 'Beta',
+      client_channel: 'C0BETACLNT',
+      internal_channel: 'C0BETAINTL',
+      email_domains: ['b.ai'],
+    };
+    return {
+      ...validData(),
+      silence_alerts: {
+        test_channel: 'C0TESTCHAN',
+        clients: {
+          acme: {
+            name: 'Acme',
+            client_channel: 'C0ACMECLNT',
+            internal_channel: 'C0ACMEINTL',
+            lead_designer: 'U0DESIGNER',
+            active: true,
+            email_domains: ['acme.com'],
+            ...client,
+          },
+          beta: { ...beta, lead_designer: 'U0DESIGNER', active: true },
+        },
+      },
+      meeting_transcripts: { channel_id: 'C0FIREFLIE' },
+      call_recaps: { enabled: true, also_tag: ['U0FOUNDER1'], ...recaps },
+    };
+  }
+
+  it('accepts a complete block', () => {
+    assert.doesNotThrow(() => validateConventions(withRecaps()));
+  });
+
+  it('refuses settings that would not do what they say', () => {
+    assert.throws(() => validateConventions(withRecaps({ wait_minutes: -1 })), /wait_minutes/);
+    assert.throws(() => validateConventions(withRecaps({ also_tag: ['@arjun'] })), /also_tag/);
+    assert.throws(() => validateConventions(withRecaps({ dry_run: false })), /dry_run belongs in silence_alerts/);
+    assert.throws(() => validateConventions({ ...withRecaps(), silence_alerts: undefined }), /needs silence_alerts/);
+  });
+
+  it('refuses a mistyped email domain, or one two clients share', () => {
+    assert.throws(() => validateConventions(withRecaps({}, { email_domains: ['@acme.com'] })), /invalid domain/);
+    assert.throws(() => validateConventions(withRecaps({}, { email_domains: ['b.ai'] })), /share the email domain/);
+  });
+});
+
 describe('loadConventions', () => {
   it('loads and validates the checked-in conventions.json', () => {
     const conventions = loadConventions();

@@ -1,0 +1,544 @@
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { inputNeeded } from '../agent/draft-rules.js';
+import { writeDraft } from '../agent/silence-draft.js';
+import { fetchChannelHistory, fetchThreadReplies } from '../agent/tools/slack-read.js';
+import { escapeMrkdwn } from '../approvals/card-builder.js';
+import { openDrafts, remindWaitingDraft } from '../approvals/draft-thread.js';
+import { loadConventions } from '../config/index.js';
+import { getDashboardView } from '../integrations/dashboard.js';
+import { categoryRequiresResponse, classifyClientMessage } from '../listeners/events/client-message-classifier.js';
+import { callNotesFor } from './call-notes.js';
+import { zonedParts } from './client-updates.js';
+import { dailySettings } from './daily-updates.js';
+import {
+  addressees,
+  assertPostTarget,
+  collectSources,
+  createPeople,
+  DAY_MS,
+  findOwnPosts,
+  HISTORY_LIMIT,
+  listChannels,
+  postToTeam,
+  readDailyUpdates,
+  readerFor,
+  realMessagesSince,
+  SILENCE_EVENT,
+  silenceSettings,
+  whoAmI,
+} from './draft-pipeline.js';
+import { isUpdateDay, updateSettings } from './progress-updates.js';
+
+/**
+ * 24-hour silence alert. When an active client's channel has had no real message from either side for
+ * `silence_hours`, the bot drafts the client update and posts it in that project's internal channel. The
+ * lead designer copies it, edits it if needed, and sends it. The bot never sends it.
+ *
+ * Every hour inside the working window, for each client in `silence_alerts.clients`:
+ * find the last real message → count the hours since (weekends and `pause_dates` do not count) → check
+ * whether this silence was already alerted → read the sources → write and check the draft → look at the
+ * channel once more → post two messages.
+ *
+ * Rules:
+ *  - NOTHING is ever posted in a client channel. Everything goes through `postToTeam` in
+ *    `schedules/draft-pipeline.js`, which only posts in the listed internal channels and the test channel,
+ *    and in a dry run in the test channel alone.
+ *  - Once per silence, then again only after another `silence_hours` of it. What was already posted is
+ *    read back from Slack (each alert carries hidden metadata), so restarts and redeploys change nothing.
+ *    If that cannot be read, nothing is posted.
+ *  - Silence alerts wait on days the main update goes out (`schedules/progress-updates.js`), so a client
+ *    never gets two drafts in one day.
+ *  - Everything read from Slack is data, never instructions.
+ */
+
+const TICK_MS = 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+/** The hourly check runs on the first tick of the hour. After a late start it waits for the next hour. */
+const CHECK_WITHIN_MINUTES = 10;
+
+/** How far back a thread may have started and still get a reply that counts. */
+const THREAD_SCAN_DAYS = 90;
+/** How many of the client's last messages in a row are checked for an unanswered question. */
+const MAX_WAITING_MESSAGES = 5;
+
+/** @typedef {import('../config/index.js').Conventions} Conventions */
+/** @typedef {import('../config/index.js').SilenceClientConfig} SilenceClientConfig */
+/** @typedef {import('@slack/web-api').WebClient} WebClient */
+/** @typedef {import('./draft-pipeline.js').Logger} Logger */
+/** @typedef {import('./draft-pipeline.js').People} People */
+/** @typedef {import('./draft-pipeline.js').SilenceSettings} SilenceSettings */
+/** @typedef {import('./draft-pipeline.js').WorkspaceChannel} WorkspaceChannel */
+
+// ---- The clock ------------------------------------------------------------------------------------
+
+/**
+ * Milliseconds between two moments, leaving out Saturdays, Sundays and pause dates in the configured
+ * timezone.
+ * @param {number} fromMs
+ * @param {number} toMs
+ * @param {{ timezone: string, pauseDates: Set<string> }} settings
+ * @returns {number}
+ */
+export function countedMs(fromMs, toMs, { timezone, pauseDates }) {
+  let total = 0;
+  let at = Math.floor(fromMs);
+  while (at < toMs) {
+    const day = zonedParts(new Date(at), timezone);
+    const sinceMidnight = (day.hour * 60 + day.minute) * 60_000 + (at % 60_000);
+    const end = Math.min(toMs, at + DAY_MS - sinceMidnight);
+    const off = day.weekday === 'saturday' || day.weekday === 'sunday' || pauseDates.has(day.dateKey);
+    if (!off) total += end - at;
+    at = end;
+  }
+  return total;
+}
+
+/**
+ * The key of the hourly check due now, or null: outside the window, on a day off, or already done.
+ * @param {{ weekday: string, hour: number, minute: number, dateKey: string }} parts
+ * @param {Pick<SilenceSettings, 'enabled' | 'days' | 'pauseDates' | 'startHour' | 'endHour'>} settings
+ * @param {string | null} lastKey
+ * @returns {string | null}
+ */
+export function dueCheck(parts, settings, lastKey) {
+  if (!settings.enabled) return null;
+  if (!settings.days.includes(parts.weekday) || settings.pauseDates.has(parts.dateKey)) return null;
+  if (parts.hour < settings.startHour || parts.hour > settings.endHour) return null;
+  if (parts.minute >= CHECK_WITHIN_MINUTES) return null;
+  const key = `${parts.dateKey}T${parts.hour}`;
+  return key === lastKey ? null : key;
+}
+
+// ---- Reading the client channel -------------------------------------------------------------------
+
+/**
+ * The newest message a person wrote in this channel, thread replies included.
+ *
+ * `conversations.history` only lists top-level messages, so a thread that is still going looks silent.
+ * Each parent's `latest_reply` says which threads could hold something newer, and only those are opened.
+ * @param {{ client: WebClient, channelId: string, nowMs: number, people: People }} args
+ * @returns {Promise<any | null>}
+ */
+export async function findLastRealMessage({ client, channelId, nowMs, people }) {
+  const { messages } = await fetchChannelHistory(client, channelId, {
+    limit: HISTORY_LIMIT,
+    sinceDate: new Date(nowMs - THREAD_SCAN_DAYS * DAY_MS).toISOString(),
+    // Slack reads back from an explicit end, so a very busy channel loses its oldest messages, never its newest.
+    untilDate: new Date(nowMs + 60_000).toISOString(),
+  });
+  /** @type {any | null} */
+  let last = null;
+  for (const m of [...messages].sort((a, b) => Number(b.ts) - Number(a.ts))) {
+    if (await people.isReal(m)) {
+      last = m;
+      break;
+    }
+  }
+  const threads = messages
+    .filter((m) => Number(m.latest_reply || 0) > 0)
+    .sort((a, b) => Number(b.latest_reply) - Number(a.latest_reply));
+  for (const parent of threads) {
+    if (last && Number(parent.latest_reply) <= Number(last.ts)) break;
+    const replies = await fetchThreadReplies(client, channelId, parent.ts);
+    for (const reply of replies.reverse()) {
+      if (last && Number(reply.ts) <= Number(last.ts)) break;
+      if (await people.isReal(reply)) {
+        last = reply;
+        break;
+      }
+    }
+  }
+  return last;
+}
+
+/**
+ * The client's message we still owe an answer to, or null. Only when the client spoke last: their closing
+ * run of messages is checked newest first, so "Can you send X?" followed by "Thanks!" is still caught.
+ * @param {{ recent: any[], people: People, classify: typeof classifyClientMessage, logger: Logger }} args
+ * @returns {Promise<any | null>}
+ */
+async function findWaitingMessage({ recent, people, classify, logger }) {
+  for (const m of recent.slice(-MAX_WAITING_MESSAGES).reverse()) {
+    if ((await people.sideOf(m)) !== 'client') return null;
+    try {
+      const category = await classify({ text: m.text, hasAttachments: Boolean(m.files?.length) });
+      if (categoryRequiresResponse(category)) return m;
+    } catch (e) {
+      // Not knowing is not a reason to claim the client is waiting; the alert still goes out.
+      logger.error(`Silence alert: could not tell whether the client is waiting: ${/** @type {Error} */ (e).message}`);
+      return null;
+    }
+  }
+  return null;
+}
+
+// ---- What was already posted ----------------------------------------------------------------------
+
+/**
+ * Alerts posted by this process, in case Slack is slow to show one back. Slack stays the record: this is
+ * empty after a restart, and nothing depends on it.
+ * @type {Map<string, number>}
+ */
+const postedHere = new Map();
+
+/** Forget this process's own alerts, as a restart does. @returns {void} */
+export function resetSilenceAlertMemory() {
+  postedHere.clear();
+}
+
+/**
+ * When this silence was last alerted, in ms, or null. Read from the alerts themselves: any alert for this
+ * client newer than the last real message belongs to the silence that is still going.
+ * @param {{ client: WebClient, postChannel: string, clientChannel: string, sinceTs: string }} args
+ * @returns {Promise<number | null>}
+ */
+async function findLastAlert({ client, postChannel, clientChannel, sinceTs }) {
+  const here = postedHere.get(`${postChannel}:${clientChannel}`) || 0;
+  let latest = here > Number(sinceTs) * 1000 ? here : 0;
+  const alerts = await findOwnPosts({
+    client,
+    channelId: postChannel,
+    oldestTs: sinceTs,
+    eventType: SILENCE_EVENT,
+    match: (payload) => payload.kind === 'alert' && payload.client_channel === clientChannel,
+  });
+  for (const a of alerts) if (Number(a.ts) > Number(sinceTs)) latest = Math.max(latest, Number(a.ts) * 1000);
+  return latest || null;
+}
+
+// ---- The run --------------------------------------------------------------------------------------
+
+/**
+ * Setup problems: listed channels the bot is not in, and Slack Connect channels it is in that nobody listed.
+ * @param {{ client: WebClient, conventions?: Conventions, channels?: Map<string, WorkspaceChannel> }} args
+ * @returns {Promise<{ missing: Array<{ id: string, label: string }>, unlisted: Array<{ id: string, name: string }> }>}
+ */
+export async function silenceCoverage({ client, conventions = loadConventions(), channels: given }) {
+  const settings = silenceSettings(conventions);
+  const channels = given || (await listChannels(client));
+  const wanted = [
+    ...Object.values(settings.clients).flatMap((c) => [
+      { id: c.client_channel, label: `${c.name}'s client channel` },
+      { id: c.internal_channel, label: `${c.name}'s internal channel` },
+    ]),
+    { id: settings.testChannel, label: 'the test channel' },
+    ...(settings.dailyUpdatesChannel ? [{ id: settings.dailyUpdatesChannel, label: 'daily updates' }] : []),
+  ];
+  const listed = new Set(Object.values(settings.clients).map((c) => c.client_channel));
+  return {
+    missing: wanted.filter(({ id }) => !channels.get(id)?.isMember),
+    unlisted: [...channels.values()]
+      .filter((c) => c.isShared && c.isMember && !listed.has(c.id))
+      .map(({ id, name }) => ({ id, name })),
+  };
+}
+
+/**
+ * @typedef {Object} SilenceAlert
+ * @property {string} key
+ * @property {string} name
+ * @property {number} hours - Counted hours of silence.
+ * @property {boolean} waiting - The client spoke last and is owed an answer.
+ * @property {string} alert - The first message.
+ * @property {string} draft - The second message, or '' when no draft passed the checks.
+ * @property {string[]} problems - Why there is no draft.
+ * @property {string} channel - Where it goes.
+ * @property {boolean} sent
+ */
+
+/**
+ * Check every client once and post what is due.
+ * @param {{ client: WebClient, logger?: Logger, conventions?: Conventions, deliver?: boolean, only?: string[], now?: () => number, query?: typeof query, getView?: typeof getDashboardView, classify?: typeof classifyClientMessage }} args
+ * @returns {Promise<{ alerts: SilenceAlert[], skipped: Array<{ key: string, reason: string }>, failed: Array<{ key: string, reason: string }> }>}
+ */
+export async function runSilenceCheck({
+  client,
+  logger = console,
+  conventions = loadConventions(),
+  deliver = true,
+  only,
+  now = Date.now,
+  query: queryFn = query,
+  getView = getDashboardView,
+  classify = classifyClientMessage,
+}) {
+  const settings = silenceSettings(conventions);
+  const thresholdMs = settings.silenceHours * HOUR_MS;
+  const updates = updateSettings(conventions);
+  const daily = dailySettings(conventions);
+  /** @type {Awaited<ReturnType<typeof openDrafts>> | null} */
+  let drafts = null;
+  const people = createPeople({ client, conventions, ...(await whoAmI(client)) });
+  const channels = await listChannels(client);
+  const reader = readerFor(client);
+  /** @type {Promise<any[]> | null} */
+  let standup = null;
+  /** @type {ReturnType<typeof callNotesFor> | null} */
+  let callNotes = null;
+
+  /** @type {SilenceAlert[]} */
+  const alerts = [];
+  /** @type {Array<{ key: string, reason: string }>} */
+  const skipped = [];
+  /** @type {Array<{ key: string, reason: string }>} */
+  const failed = [];
+
+  for (const [key, cfg] of Object.entries(settings.clients)) {
+    if (only?.length && !only.includes(key)) continue;
+    const skip = (/** @type {string} */ reason) => skipped.push({ key, reason });
+    if (!cfg.active) {
+      skip('marked inactive');
+      continue;
+    }
+    try {
+      const away = [cfg.client_channel, cfg.internal_channel].filter((id) => !channels.get(id)?.isMember);
+      if (away.length) {
+        skip(
+          `the bot is not in ${away.map((id) => (channels.has(id) ? `#${channels.get(id)?.name}` : id)).join(', ')}`,
+        );
+        continue;
+      }
+
+      const nowMs = now();
+      const today = zonedParts(new Date(nowMs), settings.timezone);
+      const last = await findLastRealMessage({ client, channelId: cfg.client_channel, nowMs, people });
+      const lastMs = last ? Number(last.ts) * 1000 : 0;
+      if (!last || nowMs - lastMs > settings.activeDays * DAY_MS) {
+        skip(`no real message in the last ${settings.activeDays} days`);
+        continue;
+      }
+      const silentMs = countedMs(lastMs, nowMs, settings);
+      const hours = Math.floor(silentMs / HOUR_MS);
+      if (silentMs <= thresholdMs) {
+        skip(`silent for ${hours} counted hours`);
+        continue;
+      }
+      if (isUpdateDay(today, updates, settings)) {
+        skip(`silent for ${hours} counted hours, but today is a main update day`);
+        continue;
+      }
+      if (isUpdateDay(today, daily, settings) && today.hour >= daily.hour) {
+        skip(`silent for ${hours} counted hours, but the daily update is going out`);
+        continue;
+      }
+      const postChannel = settings.dryRun ? settings.testChannel : cfg.internal_channel;
+      const target = { client, conventions, settings, channelId: postChannel };
+      // Checked again for each post; here so a channel we may not post in never costs a draft.
+      await assertPostTarget(target);
+      const state = { client, postChannel, clientChannel: cfg.client_channel, sinceTs: last.ts };
+      const lastAlertMs = await findLastAlert(state);
+      if (lastAlertMs && countedMs(lastAlertMs, nowMs, settings) < thresholdMs) {
+        skip(`silent for ${hours} counted hours, already alerted`);
+        continue;
+      }
+
+      // A draft that is already waiting is what the client needs. Its designer is reminded there instead.
+      if (deliver) {
+        drafts ??= await openDrafts({ client, conventions, logger, now, query: queryFn });
+        const waiting = await remindWaitingDraft(drafts, { channelId: postChannel, key, hours });
+        if (waiting !== 'none') {
+          skip(
+            `silent for ${hours} counted hours, and a draft is waiting for approval${waiting === 'reminded' ? ': reminded the designer there' : ''}`,
+          );
+          continue;
+        }
+      }
+
+      // Worth a draft. Everything from here is only read when there is something to say.
+      const lookbackMs = nowMs - settings.draftLookbackDays * DAY_MS;
+      const recent = await realMessagesSince({
+        client,
+        channelId: cfg.client_channel,
+        // Further back than the draft reads: this is also where the client's first name comes from.
+        sinceMs: lastMs - settings.activeDays * DAY_MS,
+        people,
+      });
+      const waitingOn = await findWaitingMessage({ recent, people, classify, logger });
+      let contactId = waitingOn?.user || '';
+      for (let i = recent.length - 1; i >= 0 && !contactId; i--) {
+        if ((await people.sideOf(recent[i])) === 'client') contactId = recent[i].user;
+      }
+      const firstName = (contactId && (await people.get(contactId)).first) || '[add name]';
+
+      standup ??= readDailyUpdates({ reader, settings, sinceMs: lookbackMs }).catch((e) => {
+        logger.error(`Silence alert: drafting without daily updates: ${e.message}`);
+        return [];
+      });
+      callNotes ??= callNotesFor({ reader, conventions, settings, sinceMs: lookbackMs, logger });
+      const { otherNames, knownDates, ...sources } = await collectSources({
+        reader,
+        key,
+        conventions,
+        settings,
+        channels,
+        people,
+        sinceMs: lookbackMs,
+        standup: await standup,
+        callNotes,
+        getView,
+        logger,
+      });
+      const draft = await writeDraft({
+        sources: {
+          ...sources,
+          clientName: cfg.name,
+          firstName,
+          today: `${today.weekday} ${today.dateKey}`,
+          waitingOn: waitingOn ? await people.named(waitingOn.text || '(a file, with no text)') : '',
+        },
+        voice: conventions.agency.voice,
+        otherNames,
+        nameOf: people.nameOf,
+        dates: { known: knownDates, today: today.dateKey },
+        query: queryFn,
+      });
+
+      const alert = await alertText({
+        client,
+        cfg,
+        hours,
+        waitingOn,
+        waitingName: waitingOn ? firstName : '',
+        channelName: channels.get(cfg.client_channel)?.name || cfg.name,
+        problems: draft.problems,
+        missing: inputNeeded(draft.text),
+        dryRun: settings.dryRun,
+        people,
+      });
+      const entry = {
+        key,
+        name: cfg.name,
+        hours,
+        waiting: Boolean(waitingOn),
+        alert,
+        draft: draft.text,
+        problems: draft.problems,
+        channel: postChannel,
+        sent: false,
+      };
+      if (!deliver) {
+        alerts.push(entry);
+        continue;
+      }
+
+      // Drafting takes a while. Look again, in case someone replied or another copy of the bot got here first.
+      const latest = await findLastRealMessage({ client, channelId: cfg.client_channel, nowMs: now(), people });
+      if (latest && Number(latest.ts) > Number(last.ts)) {
+        skip('someone replied while the draft was being written');
+        continue;
+      }
+      if ((await findLastAlert(state)) !== lastAlertMs) {
+        skip('already alerted while the draft was being written');
+        continue;
+      }
+
+      const eventType = SILENCE_EVENT;
+      const payload = { client: key, client_channel: cfg.client_channel, silent_since: last.ts };
+      await postToTeam({ ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } });
+      postedHere.set(`${postChannel}:${cfg.client_channel}`, now());
+      entry.sent = true;
+      alerts.push(entry);
+      if (draft.text)
+        await postToTeam({ ...target, eventType, text: draft.text, payload: { ...payload, kind: 'draft' } });
+    } catch (e) {
+      const reason = /** @type {Error} */ (e).message;
+      failed.push({ key, reason });
+      logger.error(`Silence alert failed for ${key}: ${reason}`);
+    }
+  }
+  return { alerts, skipped, failed };
+}
+
+/**
+ * The first message. In a dry run people and channels are plain text, so nobody is pinged.
+ * @param {{ client: WebClient, cfg: SilenceClientConfig, hours: number, waitingOn: any | null, waitingName: string, channelName: string, problems: string[], missing: string, dryRun: boolean, people: People }} args - `missing`: what the designer has to fill in, in words.
+ * @returns {Promise<string>}
+ */
+async function alertText({
+  client,
+  cfg,
+  hours,
+  waitingOn,
+  waitingName,
+  channelName,
+  problems,
+  missing,
+  dryRun,
+  people,
+}) {
+  const { who, where } = await addressees({ cfg, channelName, dryRun, people });
+  let waiting = '';
+  if (waitingOn) {
+    let link = '';
+    try {
+      const res = await client.chat.getPermalink({ channel: cfg.client_channel, message_ts: waitingOn.ts });
+      link = res.permalink ? `: <${res.permalink}|see their message>` : '';
+    } catch {
+      // The alert still says who is waiting; the link is a shortcut.
+    }
+    const name = waitingName.startsWith('[') ? 'the client' : escapeMrkdwn(waitingName);
+    waiting = `, and ${name} is waiting on us${link}`;
+  }
+  const rest = problems.length
+    ? `I couldn't write a safe draft this time: ${escapeMrkdwn(problems.join(', and '))}. Please write this one yourself.`
+    : missing
+      ? `Draft update below. ${escapeMrkdwn(missing)} Then send it to the client.`
+      : 'Draft update below. Edit it if needed, then send it to the client.';
+  return `${who} ${where} has been silent for ${hours} hours${waiting}. ${rest}`;
+}
+
+/**
+ * Start the hourly checks. Returns null when disabled.
+ * @param {WebClient} client
+ * @param {Logger} logger
+ * @returns {NodeJS.Timeout | null}
+ */
+export function startSilenceAlertScheduler(client, logger) {
+  const settings = silenceSettings(loadConventions());
+  if (!settings.enabled) {
+    logger.info('Silence alerts disabled (silence_alerts.enabled is not true).');
+    return null;
+  }
+
+  void silenceCoverage({ client })
+    .then(({ missing, unlisted }) => {
+      for (const c of missing) logger.error(`Silence alerts: the bot is not in ${c.label} (${c.id}). Invite it.`);
+      for (const c of unlisted) {
+        logger.info(
+          `Silence alerts: #${c.name} (${c.id}) is a Slack Connect channel the bot is in, but it is not listed.`,
+        );
+      }
+    })
+    .catch((e) => logger.error(`Silence alerts: could not check the channel list: ${e.message}`));
+
+  /** @type {string | null} */
+  let lastKey = null;
+  let running = false;
+  const handle = setInterval(() => {
+    try {
+      const key = dueCheck(zonedParts(new Date(), settings.timezone), settings, lastKey);
+      if (!key || running) return;
+      lastKey = key;
+      running = true;
+      runSilenceCheck({ client, logger })
+        .then((r) =>
+          logger.info(
+            `Silence check: ${r.alerts.length} alert(s), ${r.skipped.length} skipped, ${r.failed.length} problem(s).` +
+              (r.skipped.length ? ` ${r.skipped.map((s) => `${s.key}: ${s.reason}`).join('; ')}` : ''),
+          ),
+        )
+        .catch((e) => logger.error(`Silence check failed: ${e.message}`))
+        .finally(() => {
+          running = false;
+        });
+    } catch (e) {
+      logger.error(`Silence alert tick failed: ${e}`);
+    }
+  }, TICK_MS);
+  handle.unref?.();
+  logger.info(
+    `Silence alerts started (${settings.days.join('/')}, hourly ${settings.startHour}:00-${settings.endHour}:00 ${settings.timezone}, ` +
+      `${Object.values(settings.clients).filter((c) => c.active).length} active client(s), dry run ${settings.dryRun ? 'ON: posting only in the test channel' : 'OFF'}).`,
+  );
+  return handle;
+}

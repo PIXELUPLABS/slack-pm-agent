@@ -648,7 +648,7 @@ export function buildForward({ message, tldvChannelId, permalink }) {
  * @param {number} oldestSec
  * @returns {Promise<Booking[]>}
  */
-async function fetchBookings(client, channel, oldestSec) {
+export async function fetchBookings(client, channel, oldestSec) {
   /** @type {Booking[]} */
   const bookings = [];
   /** @type {string | undefined} */

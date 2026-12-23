@@ -310,13 +310,160 @@
     "timezone": "Asia/Kolkata",
     "lookback_hours": 24,
     "projects": {
-      "reo": { "client_channel": "reodev-pixelup", "internal_channel": "reo-internal" },
-      "cypen": { "client_channel": "cypen-pixelup", "internal_channel": "cypen-internal" },
-      "ultra": { "client_channel": "ultra-pixelup", "internal_channel": "ultra-internal" },
-      "autoresearch": { "client_channel": "hiloop-pixelup", "internal_channel": "autoresearch-internal" },
-      "pvx": { "client_channel": "pvx-pixelup", "internal_channel": "pvx-internal" },
-      "final": { "client_channel": "final-pixelup", "internal_channel": "final-internal" }
+      "reo": {
+        "client_channel": "reodev-pixelup",
+        "internal_channel": "reo-internal"
+      },
+      "cypen": {
+        "client_channel": "cypen-pixelup",
+        "internal_channel": "cypen-internal"
+      },
+      "ultra": {
+        "client_channel": "ultra-pixelup",
+        "internal_channel": "ultra-internal"
+      },
+      "autoresearch": {
+        "client_channel": "hiloop-pixelup",
+        "internal_channel": "autoresearch-internal"
+      },
+      "pvx": {
+        "client_channel": "pvx-pixelup",
+        "internal_channel": "pvx-internal"
+      },
+      "final": {
+        "client_channel": "final-pixelup",
+        "internal_channel": "final-internal"
+      }
     }
+  },
+  "silence_alerts": {
+    "enabled": true,
+    "dry_run": true,
+    "test_channel": "C0BH8R0NY1X",
+    "test_clients": ["pvx"],
+    "daily_updates_channel": "C0881HC64Q6",
+    "pause_dates": [],
+    "days": ["monday", "tuesday", "wednesday", "thursday", "friday"],
+    "start_hour": 12,
+    "end_hour": 21,
+    "timezone": "Asia/Kolkata",
+    "silence_hours": 24,
+    "active_days": 28,
+    "draft_lookback_days": 14,
+    "clients": {
+      "greptile": {
+        "name": "Greptile",
+        "client_channel": "C0A78HG8GUF",
+        "internal_channel": "C0869LPU5QD",
+        "lead_designer": "U0AFB7QV8S0",
+        "active": true,
+        "email_domains": ["greptile.com"]
+      },
+      "replay": {
+        "name": "Replay",
+        "client_channel": "C0BKTL02NEN",
+        "internal_channel": "C0BKMCYLSSF",
+        "lead_designer": "U0C4FAYV42J",
+        "active": true,
+        "aliases": ["Sunset HQ", "Sunset"],
+        "email_domains": ["replay.ai", "sunsethq.com"]
+      },
+      "reo": {
+        "name": "Reo",
+        "client_channel": "C0BLH4PK669",
+        "internal_channel": "C0B6MVBRNQN",
+        "lead_designer": "U09RW8P7M9T",
+        "active": true,
+        "aliases": ["Reo.dev", "Reodev"],
+        "email_domains": ["reo.dev"]
+      },
+      "autoresearch": {
+        "name": "Autoresearch",
+        "client_channel": "C0C59HD9BAL",
+        "internal_channel": "C0CFY4X07HN",
+        "lead_designer": "U09EDJSU2F4",
+        "active": true,
+        "aliases": ["HiLoop"],
+        "email_domains": ["hiloop.ai"]
+      },
+      "ultra": {
+        "name": "Ultra",
+        "client_channel": "C0C9WUNR92Q",
+        "internal_channel": "C0CBQTD6DFS",
+        "lead_designer": "U0AFB7QV8S0",
+        "active": true,
+        "email_domains": ["usbx.me"]
+      },
+      "cypen": {
+        "name": "Cypen",
+        "client_channel": "C0CD1HASQAH",
+        "internal_channel": "C0CEXBZJV9N",
+        "lead_designer": "U0A5CBCQWSY",
+        "active": true,
+        "email_domains": ["cypen.ai"]
+      },
+      "pvx": {
+        "name": "PvX",
+        "client_channel": "C0CGMU0Q1NJ",
+        "internal_channel": "C0CFZLV4J3Z",
+        "lead_designer": "U09RW8P7M9T",
+        "active": true,
+        "email_domains": ["pvxpartners.com"]
+      },
+      "final": {
+        "name": "Final",
+        "client_channel": "C0CJTL2GYGY",
+        "internal_channel": "C0CL4CFDFDL",
+        "lead_designer": "U0A5CBCQWSY",
+        "active": true,
+        "email_domains": ["final.ai"]
+      },
+      "fuse": {
+        "name": "Fuse",
+        "client_channel": "C0BK4EF712N",
+        "internal_channel": "C0BKJHRFXPC",
+        "lead_designer": "U0C4FAYV42J",
+        "active": true,
+        "aliases": ["Fuse AI"],
+        "email_domains": ["tryfuse.ai"]
+      },
+      "shadeform": {
+        "name": "Shadeform",
+        "client_channel": "C0CMP0XU942",
+        "internal_channel": "C0CN4GLQVPV",
+        "lead_designer": "U0760QB4EGZ",
+        "active": true,
+        "email_domains": ["shadeform.ai"]
+      }
+    }
+  },
+  "progress_updates": {
+    "enabled": true,
+    "days": ["tuesday", "friday"],
+    "hour": 21,
+    "minute": 0,
+    "reminder_hour": 24,
+    "lookback_days": 28
+  },
+  "daily_updates": {
+    "enabled": true,
+    "days": ["monday", "wednesday", "thursday"],
+    "hour": 21,
+    "minute": 0,
+    "lookback_days": 7
+  },
+  "client_sends": {
+    "live_clients": [],
+    "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
+    "reminder_hour": 24,
+    "expires_hour": 12
+  },
+  "call_recaps": {
+    "enabled": true,
+    "wait_minutes": 10,
+    "late_hours": 24,
+    "also_tag": ["U09RKSU0QSX"],
+    "sales_title_words": ["discovery", "intro", "proposal"]
   },
   "meeting_transcripts": {
     "enabled": true,
