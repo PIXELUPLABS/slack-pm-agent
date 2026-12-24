@@ -1,5 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
+import { withoutTags } from '../approvals/draft-richtext.js';
 import { askForJson, cleanDraftText, forbiddenIn, linksIn, NEVER_MENTION, privateIn } from './draft-rules.js';
 import { untrusted } from './tools/read-link.js';
 
@@ -36,21 +37,6 @@ export function warningsFor(text, otherNames) {
 export function exactText(reply, nameOf) {
   const match = String(reply || '').match(EXACT_TEXT);
   return match && withoutTags(reply.slice(match[0].length).trim(), nameOf);
-}
-
-/**
- * A person's own words for a client, as they are, except that nothing in them may ping anyone.
- * @param {string} given
- * @param {(userId: string) => string} nameOf
- * @returns {{ text: string, untagged: boolean }}
- */
-export function withoutTags(given, nameOf) {
-  const text = given
-    .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => nameOf(id))
-    .replace(/<![^>]*>/g, '')
-    .replace(/(^|\s)@(?:here|channel|everyone)\b/gi, '$1')
-    .trim();
-  return { text, untagged: text !== given };
 }
 
 const EDIT_PROMPT = [

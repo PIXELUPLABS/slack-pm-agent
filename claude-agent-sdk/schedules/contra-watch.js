@@ -1,4 +1,4 @@
-import { suggestKey, surroundings } from '../approvals/onboarding.js';
+import { addPayment, suggestKey, surroundings, welcomeFor } from '../approvals/onboarding.js';
 import {
   companyDomain,
   hostOf,
@@ -7,27 +7,24 @@ import {
   squash,
   suggestName,
 } from '../approvals/onboarding-match.js';
-import {
-  assertCardChannel,
-  newRecord,
-  onboardingSettings,
-  postCard,
-  recentCards,
-} from '../approvals/onboarding-record.js';
+import { assertOurs, newRecord, onboardingSettings, postCard, recentCards } from '../approvals/onboarding-record.js';
 import { catchUpOnReplies } from '../approvals/onboarding-thread.js';
 import { loadConventions } from '../config/index.js';
-import { contraAccount, readContra, withContra } from '../integrations/contra.js';
+import { contraAccount, LINKS_TOOL, PAYMENTS_TOOL, readContra, withContra } from '../integrations/contra.js';
 import { ContraAuthError, contraStatus, saveContraAccount } from '../integrations/contra-signin.js';
 import { DAY_MS, findOwnPosts, listChannels } from './draft-pipeline.js';
 
 /**
- * Watches Contra for client payments. Contra can't tell the bot about one, so it looks every few minutes.
+ * Watches Contra for new clients. Contra can't tell the bot about one, so it looks every few minutes.
  *
- *  - A payment from someone new gets a card to approve (`approvals/onboarding-record.js`). One from a client we have
- *    gets a line saying so. Nothing is created here.
- *  - Every card lists the payments it covers, so what was already handled is read back from Slack. A restart changes
- *    nothing, and no storage is needed.
- *  - Payments from before `payments_since` are never looked at, so switching this on doesn't bring up old clients.
+ *  - A new payment link gets a card to approve (`approvals/onboarding-record.js`), unless it is for a client we have.
+ *    A link only has a title, so when that says nothing about who it is for, the card asks. Nothing is created here.
+ *  - A payment through a link that has a card adds who paid to that card. Any other payment from someone new gets a
+ *    card of its own, and one from a client we have gets a line saying so. That line also catches a link that was
+ *    wrongly taken for a client we have.
+ *  - Every card lists the links and payments it covers, so what was already handled is read back from Slack. A restart
+ *    changes nothing, and no storage is needed.
+ *  - Nothing from before `payments_since` is looked at, so switching this on doesn't bring up old clients.
  *  - If the sign-in runs out, or Contra's answers stop making sense, it says so in Slack once a day. Otherwise a new
  *    client could be missed and nobody would know.
  */
@@ -43,6 +40,8 @@ const FAILURES_BEFORE_ALERT = 12;
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
 /** @typedef {import('../config/index.js').Conventions} Conventions */
 /** @typedef {import('../integrations/contra-payments.js').Payment} Payment */
+/** @typedef {import('../integrations/contra-payments.js').PaymentLink} PaymentLink */
+/** @typedef {Pick<Payment, 'company' | 'website' | 'email' | 'payer' | 'title' | 'earlier'>} Payer */
 /** @typedef {import('../approvals/onboarding-record.js').Card} Card */
 /** @typedef {{ info: Function, error: Function }} Logger */
 /** @typedef {Awaited<ReturnType<typeof readContra>>} ContraReading */
@@ -56,7 +55,9 @@ const readNow = (options) => withContra((session) => readContra(session, options
  * @returns {string} What is wrong, or ''.
  */
 export function readingProblem({ sources }) {
-  if (!sources.length) return 'the list of payments I read is not there any more';
+  const has = (/** @type {string} */ tool) => sources.some((s) => s.tool === tool);
+  if (!has(LINKS_TOOL)) return 'the list of payment links I read is not there any more';
+  if (!has(PAYMENTS_TOOL)) return 'the list of payments I read is not there any more';
   const failed = sources.find((s) => s.error);
   if (failed) return failed.error;
   const [unread] = sources.flatMap((s) => s.unreadable);
@@ -65,14 +66,24 @@ export function readingProblem({ sources }) {
 
 /** Why a payer who already has a card needs no other one. @type {Record<string, string>} */
 const HAS_CARD = {
-  waiting: 'their card from an earlier payment is still waiting for approval',
+  waiting: 'their card is still waiting for approval',
   running: 'they are being set up right now',
   partly: 'they are being set up on an earlier card',
   done: 'they were set up on an earlier card',
-  dismissed: 'someone said they aren’t a new client the last time they paid',
+  dismissed: 'someone put their last card aside, as not a new client',
 };
 
-/** The card this payer already has. @param {Payment} p @param {Card[]} cards */
+/**
+ * Who a link is for, as far as its title says. A name like "Acme.com" is also their website.
+ * @param {PaymentLink} link
+ * @returns {Payer}
+ */
+function onLink({ company, title }) {
+  const website = hostOf(company);
+  return { company: website ? '' : company, website, email: '', payer: '', title, earlier: [] };
+}
+
+/** The card this payer already has. @param {Payer} p @param {Card[]} cards */
 function cardFor(p, cards) {
   const domain = companyDomain(p.email) || hostOf(p.website);
   const name = squash(suggestName(p));
@@ -110,43 +121,75 @@ export async function checkContra({
     else if (s.unreadable.length) logger.error(`Contra ${s.tool}: ${s.unreadable.length} of ${s.rows} not understood.`);
   }
 
-  const recent = reading.payments.filter((p) => p.paidAt >= since);
-  if (!recent.length) return { cards: 0, known: 0, problem };
+  const payments = reading.payments.filter((p) => p.paidAt >= since);
+  // The oldest first: when a client has two, the first one is what started it.
+  const links = reading.links.filter((l) => l.createdAt >= since).sort((x, y) => x.createdAt - y.createdAt);
+  if (!payments.length && !links.length) return { cards: 0, known: 0, problem };
   const cards = await recentCards({ client, settings, now });
+  const covered = new Set(cards.flatMap((c) => c.record.links));
   const handled = new Set(cards.flatMap((c) => c.record.payments));
-  const fresh = recent.filter((p) => !p.ids.some((id) => handled.has(id)));
-  if (!fresh.length) return { cards: 0, known: 0, problem };
+  const newLinks = links.filter((l) => !covered.has(l.slug));
+  const newPayments = payments.filter((p) => !p.ids.some((id) => handled.has(id)));
+  if (!newLinks.length && !newPayments.length) return { cards: 0, known: 0, problem };
 
   const channels = await listChannels(client);
   const clients = knownClients(conventions, channels.values());
   let made = 0;
   let known = 0;
-  for (const p of fresh.slice(0, MAX_CARDS_PER_CHECK)) {
+  /** @param {Payer} p @param {Partial<Card['record']>} found */
+  const cardAbout = async (p, found) => {
     const name = suggestName(p);
-    const base = {
+    const record = newRecord({
       name,
       website: hostOf(p.website) || companyDomain(p.email),
       email: p.email,
       key: suggestKey(name),
-      payments: p.ids,
       title: p.title,
-      paid_at: p.paidAt,
       payer: p.payer,
       paid_before: p.earlier[0] || '',
       test: settings.dryRun,
-    };
+      ...found,
+    });
+    if (record.status === 'waiting') {
+      Object.assign(
+        record,
+        surroundings({ conventions, channels, record }),
+        await welcomeFor({ client, conventions, before: record, after: record }),
+      );
+    }
+    cards.push(await postCard({ client, conventions, record }));
+  };
+
+  for (const l of newLinks) {
+    const who = onLink(l);
+    // Most links are for the next part of a project we have. Saying so each time would only be noise.
+    if (cardFor(who, cards) || matchClient(who, clients)?.sure) continue;
+    if (made >= MAX_CARDS_PER_CHECK) break;
+    await cardAbout(who, { links: [l.slug], link_at: l.createdAt, guessed: l.guessed });
+    made++;
+  }
+
+  for (const p of newPayments) {
+    // A line about a client we have covers one payment, not the next one through the same link.
+    const covers = (/** @type {Card['record']} */ r) => r.status !== 'existing' && r.links.includes(p.link);
+    const its = p.link ? cards.findIndex((c) => covers(c.record)) : -1;
+    if (its >= 0) {
+      // Null: the card is in use, and the next check tries again.
+      cards[its] = (await addPayment({ client, conventions, card: cards[its], payment: p })) || cards[its];
+      continue;
+    }
+    if (made + known >= MAX_CARDS_PER_CHECK) break;
+    const found = { payments: p.ids, paid_at: p.paidAt, links: p.link ? [p.link] : [] };
     const open = cardFor(p, cards);
     const match = matchClient(p, clients);
     if (open || match?.sure) {
-      const who = open ? open.record.name || p.payer : /** @type {NonNullable<typeof match>} */ (match).client.name;
+      const name = open ? open.record.name || p.payer : /** @type {NonNullable<typeof match>} */ (match).client.name;
       const note = open ? HAS_CARD[open.record.status] : `we already work with them (${match?.why})`;
-      await postCard({ client, conventions, record: newRecord({ ...base, name: who, status: 'existing', note }) });
+      await cardAbout(p, { ...found, name, status: 'existing', note });
       known++;
       continue;
     }
-    const record = newRecord(base);
-    Object.assign(record, surroundings({ conventions, channels, record }));
-    cards.push(await postCard({ client, conventions, record }));
+    await cardAbout(p, found);
     made++;
   }
   return { cards: made, known, problem };
@@ -163,7 +206,7 @@ export async function checkContra({
  */
 async function postConnection({ client, conventions, state, text, now = Date.now() }) {
   const { channel } = onboardingSettings(conventions);
-  await assertCardChannel({ client, conventions, channelId: channel });
+  await assertOurs({ client, conventions, channelId: channel });
   if (state !== 'connected') {
     const last = await lastConnection({ client, conventions, sinceMs: now - DAY_MS });
     if (last === state) return false;
@@ -212,6 +255,7 @@ export function describeConnection({ account, reading, since }) {
   const clean = (/** @type {string} */ s) => s.replace(/[<>&*_`~]/g, '');
   const problem = readingProblem(reading);
   const latest = [...reading.payments].sort((a, b) => b.paidAt - a.paidAt).slice(0, 3);
+  const newest = [...reading.links].sort((a, b) => b.createdAt - a.createdAt)[0];
   return [
     `:link: *Contra is connected${account ? ` as ${clean(account)}` : ''}.*`,
     problem
@@ -224,8 +268,12 @@ export function describeConnection({ account, reading, since }) {
             })
             .join('\n')}`
         : 'I don’t see any payments in this account. Is it the one that gets the client payments?',
-    'A new project counts once its first payment comes in, because Contra doesn’t say when a project was made.',
-    Number.isFinite(since) ? `New clients get a card for payments from ${dayOf(since)} on.` : '',
+    newest
+      ? `The newest payment link is “${clean(newest.title) || 'without a title'}”, from ${dayOf(newest.createdAt)}.`
+      : '',
+    Number.isFinite(since)
+      ? `A payment link made from ${dayOf(since)} on gets a card, unless it’s for a client we have. A project or an invoice counts once it’s paid.`
+      : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -302,10 +350,10 @@ export function startContraWatch(client, logger) {
         const conventions = loadConventions();
         const tag = settings.approvers.map((a) => `<@${a}>`).join(' ');
         if (e instanceof ContraAuthError) {
-          const text = `:warning: ${tag} The bot is signed out of Contra, so it can’t see new payments. Someone needs to sign in again.`;
+          const text = `:warning: ${tag} The bot is signed out of Contra, so it can’t see new payment links. Someone needs to sign in again.`;
           await postConnection({ client, conventions, state: 'signed_out', text });
         } else if (failures >= FAILURES_BEFORE_ALERT) {
-          const text = `:warning: ${tag} The bot hasn’t been able to read payments from Contra for a while, so check there for new clients. The reason: ${String(e.message).slice(0, 300).replace(/[<>&]/g, '')}`;
+          const text = `:warning: ${tag} The bot hasn’t been able to read Contra for a while, so check there for new clients. The reason: ${String(e.message).slice(0, 300).replace(/[<>&]/g, '')}`;
           await postConnection({ client, conventions, state: 'unreadable', text });
         }
       })

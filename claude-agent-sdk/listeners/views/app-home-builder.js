@@ -92,14 +92,14 @@ export function buildAppHomeView(installUrl = null, isConnected = false, botUser
   if (onboarding) {
     const { connected, account, warning } = onboarding;
     const contra = connected
-      ? `:large_green_circle: Contra is connected${account ? ` as ${account}` : ''}. New clients show up by themselves when they pay.`
+      ? `:large_green_circle: Contra is connected${account ? ` as ${account}` : ''}. A new payment link becomes a card to approve.`
       : ':red_circle: Contra isn’t connected, so new clients have to be started by hand.';
     blocks.push(
       {
         type: 'section',
         text: {
           type: 'mrkdwn',
-          text: `*New clients*\nI create the channels, invite everyone and draft the welcome, after you approve.\n${contra}`,
+          text: `*New clients*\nI create the channels, send the welcome message and invite everyone, once the card is approved.\n${contra}`,
         },
       },
       ...(warning

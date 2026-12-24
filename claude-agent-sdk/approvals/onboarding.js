@@ -2,8 +2,9 @@ import { classifyChannelName } from '../config/resolver.js';
 import { createDashboardProject } from '../integrations/dashboard.js';
 import { createPeople, listChannels, whoAmI } from '../schedules/draft-pipeline.js';
 import { escapeMrkdwn } from './card-builder.js';
-import { UNSURE_ERRORS, withoutRetries } from './client-send.js';
-import { knownClients, matchClient, squash } from './onboarding-match.js';
+import { sendWelcome, UNSURE_ERRORS, withoutRetries } from './client-send.js';
+import { fromRichText, toRichText, withoutTags } from './draft-richtext.js';
+import { companyDomain, knownClients, matchClient, squash } from './onboarding-match.js';
 import {
   assertOurs,
   channelNames,
@@ -12,6 +13,7 @@ import {
   fieldProblems,
   firstNames,
   loadCard,
+  MAX_WELCOME_CHARS,
   newRecord,
   notReady,
   onboardingSettings,
@@ -20,11 +22,11 @@ import {
   recentCards,
   saveCard,
 } from './onboarding-record.js';
-import { welcomeMessage } from './onboarding-welcome.js';
+import { welcomeAfter, welcomeMessage } from './onboarding-welcome.js';
 
 /**
- * Setting up a new client: two channels, the team, the client's invite, the dashboard and a welcome draft. Or, when
- * that is all someone asked for, only the channels with the team in them.
+ * Setting up a new client: two channels, the team, the welcome message, the client's invite and the dashboard. Or,
+ * when that is all someone asked for, only the channels with the team in them.
  *
  * THE ONLY CODE THAT CREATES CHANNELS OR INVITES ANYONE. It runs when an approver taps Approve on a card
  * (`onboarding-record.js`), and trusts nothing it is told except who tapped, on which card, and which version of it
@@ -36,7 +38,8 @@ import { welcomeMessage } from './onboarding-welcome.js';
  *  - One run at a time: a reaction on the card is the lock, because Slack accepts it only once, whoever asks.
  *  - Each step is written to the card as it finishes, and never done twice. A client invite whose outcome Slack
  *    didn't confirm is not sent again until a person has looked and taps Try again.
- *  - It posts in the new team channel. In the client's channel it says nothing: a person sends the welcome.
+ *  - It posts in the new team channel. In the client's channel it posts one thing, once: the welcome message that was
+ *    on the card, word for word (`sendWelcome` in `client-send.js`). Before the invite, so it is there when they join.
  */
 
 export const LOCK_REACTION = 'gear';
@@ -51,7 +54,7 @@ const inFlight = new Set();
 /** @typedef {import('./onboarding-record.js').Steps} Steps */
 /** @typedef {import('../schedules/draft-pipeline.js').WorkspaceChannel} WorkspaceChannel */
 /** @typedef {{ info: Function, error: Function }} Logger */
-/** @typedef {{ name: string, website: string, email: string, key: string, designers: string[], just?: Onboarding['just'] }} Typed - Without `just`, a card keeps what it had. */
+/** @typedef {{ name: string, website: string, email: string, key: string, designers: string[], just?: Onboarding['just'], welcome?: string }} Typed - Without `just` or `welcome`, a card keeps what it had. */
 
 /** What a Slack error means for the person reading the card. @type {Record<string, string>} */
 const MEANING = {
@@ -93,6 +96,27 @@ export function surroundings({ conventions, channels, record }) {
       ? `This looks like ${match.client.name}, who we already work with: ${match.why}.`
       : `This may be ${match.client.name}, who we already work with: ${match.why}. If so, tap “${dismissLabel(record)}”.`;
   return { found_internal: named(channels, names.internal), found_client: named(channels, names.client), note };
+}
+
+/** A text as the Edit form gives it back, to tell whether someone changed it. @param {string} text */
+const asInForm = (text) => fromRichText(toRichText(text));
+
+/**
+ * The welcome message for what a card says now. What someone wrote themselves stays theirs.
+ * @param {{ client: WebClient, conventions: Conventions, before: Onboarding, after: Pick<Onboarding, 'name' | 'website' | 'just'>, given?: string }} args - `given`: the text as someone just left it.
+ * @returns {Promise<Pick<Onboarding, 'welcome' | 'welcome_own'>>}
+ */
+export async function welcomeFor({ client, conventions, before, after, given }) {
+  if (after.just) return { welcome: '', welcome_own: false };
+  const { welcomeSender } = onboardingSettings(conventions);
+  const [first] = welcomeSender ? await firstNames(client, [welcomeSender]) : [];
+  const contact = first === welcomeSender ? '' : first;
+  const standard = welcomeMessage({ name: after.name, website: after.website, contact });
+  const changed = given !== undefined && asInForm(given) !== asInForm(before.welcome);
+  const text = changed ? given : before.welcome;
+  if (!text) return { welcome: standard, welcome_own: false };
+  const welcome = welcomeAfter({ welcome: text, own: changed || before.welcome_own, before, after, contact });
+  return { welcome, welcome_own: asInForm(welcome) !== asInForm(standard) };
 }
 
 /** The short name suggested for a client, in the style of the channels we have: "Fuse AI" → "fuseai". @param {string} name */
@@ -157,6 +181,15 @@ async function saveTyped({ client, conventions, userId, typed, channelId, ts, re
     const person = await people.get(id);
     if (person.side !== 'team' || person.isBot) problems.designers = 'Pick people from our own team only.';
   }
+  let given = typed.welcome;
+  if (given !== undefined) {
+    for (const [, id] of given.matchAll(/<@([A-Z0-9]+)/g)) await people.get(id);
+    given = withoutTags(given, people.nameOf).text;
+    if (!given) problems.welcome = 'There is no text in the welcome message.';
+    else if (given.length > MAX_WELCOME_CHARS) {
+      problems.welcome = `That is ${given.length} characters, and I can post at most ${MAX_WELCOME_CHARS}. Shorten it.`;
+    }
+  }
   const card = channelId && ts ? await loadCard({ client, channelId, ts, botUserId }) : null;
   if (ts && !card) problems.name = 'I can’t find that card any more.';
   if (card && (card.record.rev !== rev || !canEdit(card.record))) {
@@ -174,13 +207,18 @@ async function saveTyped({ client, conventions, userId, typed, channelId, ts, re
     ...base,
     ...clean,
     just: typed.just ?? base.just,
+    guessed: base.guessed && clean.name === base.name,
     status: /** @type {const} */ ('waiting'),
     problems: [],
     steps: {},
     approved_by: '',
     approved_at: 0,
   };
-  Object.assign(record, surroundings({ conventions, channels: await listChannels(client), record }));
+  Object.assign(
+    record,
+    surroundings({ conventions, channels: await listChannels(client), record }),
+    await welcomeFor({ client, conventions, before: base, after: record, given }),
+  );
   if (!card) return { card: await postCard({ client, conventions, record }) };
   await unlock(client, card);
   return { card: await saveCard({ client, conventions, card, patch: record }) };
@@ -204,6 +242,65 @@ export async function dismissOnboarding({ client, conventions, channelId, ts, re
     return 'This card changed. Look at it again.';
   await saveCard({ client, conventions, card, patch: { status: 'dismissed', approved_by: userId } });
   return '';
+}
+
+/**
+ * A payment came in through a link that has a card. The card learns who paid, and so mostly who to invite.
+ * @param {{ client: WebClient, conventions: Conventions, card: Card, payment: import('../integrations/contra-payments.js').Payment }} args
+ * @returns {Promise<Card | null>} Null when it has to wait, because the card is being used right now.
+ */
+export async function addPayment({ client, conventions, card, payment: p }) {
+  const { id } = card.record;
+  if (inFlight.has(id)) return null;
+  inFlight.add(id);
+  try {
+    const { botUserId } = await whoAmI(client);
+    const current = await loadCard({ client, channelId: card.channelId, ts: card.ts, botUserId });
+    if (!current || current.record.status === 'running') return null;
+    const { record: r } = current;
+    const waiting = r.status === 'waiting';
+    const learned = waiting && !r.just && !r.email && p.email;
+    const record = {
+      ...r,
+      payments: [...new Set([...r.payments, ...p.ids])],
+      paid_at: p.paidAt,
+      payer: p.payer,
+      paid_before: p.earlier[0] || r.paid_before,
+      email: learned ? p.email : r.email,
+    };
+    if (waiting) {
+      record.website ||= companyDomain(record.email);
+      const channels = await listChannels(client);
+      Object.assign(
+        record,
+        surroundings({ conventions, channels, record }),
+        await welcomeFor({ client, conventions, before: r, after: record }),
+      );
+    }
+    const saved = await saveCard({ client, conventions, card: current, patch: record });
+    // A changed card notifies nobody, so what matters is said in its thread.
+    const by = p.payer ? ` by ${escapeMrkdwn(p.payer)}` : '';
+    const text = learned
+      ? `This was paid${by}. I added their email, ${escapeMrkdwn(p.email)}, as the contact. If someone else should get the invite, reply with their email.`
+      : waiting
+        ? `This was paid${by}. It’s still waiting for your approval.`
+        : r.steps.invite === 'none' && p.email
+          ? `This was paid${by}, ${escapeMrkdwn(p.email)}. Nobody from the client was invited yet, so invite them from <#${r.steps.client}>.`
+          : '';
+    if (text) {
+      await client.chat.postMessage({
+        channel: card.channelId,
+        thread_ts: card.ts,
+        text,
+        link_names: false,
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+    }
+    return saved;
+  } finally {
+    inFlight.delete(id);
+  }
 }
 
 // ---- Setting it up --------------------------------------------------------------------------------
@@ -278,7 +375,7 @@ export async function approveOnboarding({
 async function setUp({ client, conventions, card: first, botUserId, userId, logger, now, sender, makeDashboard }) {
   const settings = onboardingSettings(conventions);
   let card = first;
-  const { key, name, email, website, designers, just } = card.record;
+  const { key, name, email, website, designers, just, welcome } = card.record;
   const kinds = channelsOf(card.record);
   const names = channelNames(key);
   /** @type {Steps} */
@@ -312,15 +409,6 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
   logger.info(`Onboarding ${key}: approved by ${userId}${card.record.test ? ' (test run)' : ''}.`);
 
   if (card.record.test) {
-    if (!just) {
-      await client.chat.postMessage({
-        channel: card.channelId,
-        thread_ts: card.ts,
-        text: welcomeMessage({ name, website }),
-        unfurl_links: false,
-        unfurl_media: false,
-      });
-    }
     await save({ status: 'done' });
     return '';
   }
@@ -385,6 +473,34 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
   };
   if (just) return await finish();
 
+  const theirs = steps.client;
+  if (theirs && steps.welcome !== 'sent') {
+    await attempt('Sending the welcome message', async () => {
+      steps.welcome = 'sending';
+      await save();
+      const result = await sendWelcome({
+        client,
+        sender,
+        card,
+        targetId: theirs,
+        name: names.client,
+        text: welcome,
+        logger,
+      });
+      if (result.status === 'sent') {
+        steps.welcome = 'sent';
+        return;
+      }
+      if (result.status === 'unknown') {
+        steps.welcome = 'unsure';
+        throw new Error('Slack didn’t confirm it. Try again posts it only if it isn’t there');
+      }
+      delete steps.welcome;
+      const { reason } = /** @type {{ reason: string }} */ (result);
+      throw Object.assign(new Error(reason), result.status === 'failed' && { data: { error: reason } });
+    });
+  }
+
   if (!email) steps.invite = 'none';
   else if (steps.client && steps.invite !== 'sent') {
     if (steps.invite === 'sending') {
@@ -407,16 +523,12 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
   }
 
   const { internal } = steps;
-  if (internal && steps.client && !(steps.intro && steps.welcome)) {
+  if (internal && steps.client && !steps.intro) {
     await attempt('Posting in the team channel', async () => {
       await assertOurs({ client, conventions, channelId: internal, name: names.internal });
-      const post = (/** @type {string} */ text) =>
-        client.chat.postMessage({ channel: internal, text, unfurl_links: false, unfurl_media: false });
-      if (!steps.intro) await post(introMessage({ record: { ...card.record, steps }, settings }));
+      const text = introMessage({ record: { ...card.record, steps }, settings });
+      await client.chat.postMessage({ channel: internal, text, unfurl_links: false, unfurl_media: false });
       steps.intro = true;
-      // On its own, so it can be copied whole.
-      await post(welcomeMessage({ name, website }));
-      steps.welcome = true;
     });
   }
 
@@ -472,12 +584,13 @@ function introMessage({ record: r, settings }) {
     syncs
       ? 'The daily dashboard sync is on. It starts by itself once the dashboard exists.'
       : 'Both channels existed before, so the daily dashboard sync has to be switched on in the bot’s config.',
-    `${settings.welcomeSender ? `<@${settings.welcomeSender}> please send` : 'Send'} the message below in <#${steps.client}> once they join. Check it first, then copy it over.`,
+    steps.welcome !== 'sent' &&
+      `The welcome message isn’t in <#${steps.client}> yet. The card with the approval says why, and can try again.`,
     'The bot’s client updates and silence alerts aren’t part of this. They need this client added in its config.',
   ].filter(Boolean);
   return (
     `:tada: *${escapeMrkdwn(r.name)}* is a new client, approved by <@${r.approved_by}>.\n` +
-    `Their channel is <#${steps.client}>. ${invited[steps.invite || ''] || `The invite to ${r.email} hasn’t gone out yet.`}\n` +
+    `Their channel is <#${steps.client}>${steps.welcome === 'sent' ? ', with the welcome message in it' : ''}. ${invited[steps.invite || ''] || `The invite to ${r.email} hasn’t gone out yet.`}\n` +
     todo.map((t) => `• ${t}`).join('\n')
   );
 }

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it, mock } from 'node:test';
 
-import { conventionsOf, fakeSlack, slackError, TEAM } from '../../fixtures/fake-slack.js';
+import { toRichText } from '../../../approvals/draft-richtext.js';
+import { conventionsOf, fakeSlack, setWelcomeLinks, slackError, TEAM } from '../../fixtures/fake-slack.js';
 
 const LEAD = 'U0LEADLEAD';
 const OTHER = 'U0OTHERONE';
@@ -95,7 +96,12 @@ function setup() {
         private_metadata: JSON.stringify(meta),
         state: {
           values: {
-            ...Object.fromEntries(Object.entries(fields).map(([k, value]) => [k, { value: { value } }])),
+            ...Object.fromEntries(
+              Object.entries(fields).map(([k, value]) => [
+                k,
+                { value: k === 'welcome' ? { rich_text_value: toRichText(value) } : { value } },
+              ]),
+            ),
             designers: { value: { selected_users: [] } },
           },
         },
@@ -111,6 +117,7 @@ beforeEach(() => {
   resetConventionsCache();
   resetResolverCache();
   process.env.SLACK_BOT_TOKEN = 'xoxb-test';
+  setWelcomeLinks();
 });
 afterEach(() => {
   delete process.env.PUBLIC_URL;
@@ -135,6 +142,27 @@ describe('setting up a client from the Home tab', () => {
     await handleOnboardingApprove(s.tap(LEAD, card));
     assert.strictEqual(s.args.respond.mock.callCount(), 0);
     assert.strictEqual(s.client.conversations.create.mock.callCount(), 2);
+  });
+
+  it('has the welcome message in the form, and sends it as it was changed there', async () => {
+    const s = setup();
+    await handleOnboardingForm(s.submit(LEAD, FIELDS));
+    const [card] = s.store[SALES];
+    await handleOnboardingEdit(s.tap(LEAD, card));
+    const form = s.views.open.mock.calls[0].arguments[0].view;
+    const field = form.blocks.find((/** @type {any} */ b) => b.block_id === 'welcome');
+    assert.match(JSON.stringify(field.element.initial_value), /Welcome to our slack!/);
+
+    const meta = { channelId: SALES, ts: card.ts, rev: 1 };
+    await handleOnboardingForm(s.submit(LEAD, { ...FIELDS, welcome: ' ' }, meta));
+    assert.deepStrictEqual(Object.keys(s.args.ack.mock.calls.at(-1)?.arguments[0].errors), ['welcome']);
+
+    await handleOnboardingForm(s.submit(LEAD, { ...FIELDS, welcome: 'Hi Zeta, *welcome*!' }, meta));
+    await handleOnboardingApprove(s.tap(LEAD, card, 2));
+    assert.deepStrictEqual(
+      s.store.C0NEWZETAPIXELUP.map((/** @type {any} */ m) => m.text),
+      ['Hi Zeta, *welcome*!'],
+    );
   });
 
   it('is for approvers only, at every step', async () => {

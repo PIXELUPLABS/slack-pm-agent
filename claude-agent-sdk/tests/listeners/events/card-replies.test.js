@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { beforeEach, describe, it, mock } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { buildApprovalCard, buildResolvedCard } from '../../../approvals/card-builder.js';
 import { newRecord, onboardingSettings, postCard } from '../../../approvals/onboarding-record.js';
@@ -8,9 +8,9 @@ import { loadConventions } from '../../../config/index.js';
 import { resetResolverCache } from '../../../config/resolver.js';
 import { handleAppMentioned } from '../../../listeners/events/app-mentioned.js';
 import { handleCardReply } from '../../../listeners/events/card-replies.js';
-import { isEngaged } from '../../../listeners/events/message.js';
+import { handleMessage, isEngaged } from '../../../listeners/events/message.js';
 import { sessionStore } from '../../../thread-context/index.js';
-import { BOT, fakeSlack, INTERNAL, ist, tsOf } from '../../fixtures/fake-slack.js';
+import { BOT, fakeSlack, INTERNAL, ist, TEAM, tsOf } from '../../fixtures/fake-slack.js';
 
 // These run on the real config, because the listeners load it themselves.
 const PERSON = 'U0TEAMMATE';
@@ -75,6 +75,72 @@ describe('who answers a reply in a thread', () => {
       assert.strictEqual(call.say.mock.callCount(), 0, thread_ts);
     }
     assert.strictEqual(slack.client.chat.postMessage.mock.callCount(), before);
+  });
+});
+
+describe('a new client’s card in a direct message', () => {
+  // In a test run cards go to the test channel, so this turns it off for the length of a test.
+  const conventions = loadConventions();
+  const onboarding = /** @type {any} */ (conventions.onboarding);
+  const { dry_run } = onboarding;
+  const user = onboarding.cards_to;
+  beforeEach(() => {
+    onboarding.dry_run = false;
+  });
+  afterEach(() => {
+    onboarding.dry_run = dry_run;
+  });
+
+  async function inDm() {
+    const { slack } = workspace();
+    slack.users[user] = { id: user, team_id: TEAM, profile: { real_name: 'Lee Lead' } };
+    const record = newRecord({ name: 'Zeta', key: 'zeta', paid_at: NOW, welcome: 'Hello', test: false });
+    const card = await postCard({ client: slack.client, conventions, record });
+    /** @param {string} thread_ts */
+    const event = (thread_ts) => {
+      const e = {
+        channel: card.channelId,
+        channel_type: 'im',
+        user,
+        text: 'use this: Hi',
+        ts: tsOf(NOW + 60_000),
+        thread_ts,
+      };
+      slack.store[card.channelId].push({ type: 'message', ...e });
+      return e;
+    };
+    return { slack, card, event };
+  }
+
+  it('is changed by a reply, and the agent stays out of it', async () => {
+    const { slack, card, event } = await inDm();
+    const e = event(card.ts);
+    const call = args(slack, e);
+    await handleMessage(call);
+    assert.strictEqual(call.setStatus.mock.callCount(), 0);
+    assert.strictEqual(slack.client.reactions.add.mock.callCount(), 0);
+    await handleCardReply(call);
+    const [root, , answer] = slack.store[card.channelId];
+    assert.strictEqual(JSON.parse(root.metadata.event_payload.data).welcome, 'Hi');
+    assert.match(answer.text, /the welcome message is the new one/);
+  });
+
+  it('leaves every other message there to the agent', async () => {
+    const { slack, card, event } = await inDm();
+    const root = tsOf(NOW - 60_000);
+    slack.store[card.channelId].push({ type: 'message', user: BOT, ts: root, text: 'Hello' });
+    const before = slack.client.chat.postMessage.mock.callCount();
+    const call = args(slack, { ...event(root), parent_user_id: BOT });
+    await handleCardReply(call);
+    assert.strictEqual(slack.client.chat.postMessage.mock.callCount(), before);
+    await assert.rejects(async () => {
+      call.setStatus = mock.fn(async () => {
+        throw new Error('the agent has it');
+      });
+      await handleMessage(call);
+      if (!call.setStatus.mock.callCount()) return;
+      throw new Error('the agent has it');
+    }, /the agent has it/);
   });
 });
 

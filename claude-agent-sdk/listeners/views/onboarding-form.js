@@ -1,3 +1,4 @@
+import { fromRichText, toRichText } from '../../approvals/draft-richtext.js';
 import { submitForm } from '../../approvals/onboarding.js';
 import { loadConventions } from '../../config/index.js';
 import { answerForm } from './answer-form.js';
@@ -88,6 +89,28 @@ export function buildOnboardingForm({ record: r, channelId = '', ts = '' }) {
           ...(r.designers.length && { initial_users: r.designers }),
         },
       },
+      // A new one has no message yet: it is written from what goes in here, and can be changed on the card.
+      ...(r.welcome
+        ? [
+            {
+              type: /** @type {const} */ ('input'),
+              block_id: 'welcome',
+              label: plain('Welcome message'),
+              hint: plain(
+                'Posted in the client’s channel, exactly like this. A new name or website is filled in for you.',
+              ),
+              element: /** @type {import('@slack/types').RichTextInput} */ (
+                /** @type {unknown} */ ({
+                  type: 'rich_text_input',
+                  action_id: 'value',
+                  initial_value: toRichText(r.welcome),
+                  min_lines: 12,
+                  max_lines: 40,
+                })
+              ),
+            },
+          ]
+        : []),
       {
         type: 'context',
         elements: [
@@ -106,6 +129,7 @@ export async function handleOnboardingForm({ ack, body, client, logger }) {
   const { values } = body.view.state;
   const { channelId, ts, rev } = JSON.parse(body.view.private_metadata || '{}');
   const text = (/** @type {string} */ id) => values[id]?.value?.value || '';
+  const welcome = fromRichText(/** @type {any} */ (values.welcome)?.value?.rich_text_value);
   const save = async () => {
     const result = await submitForm({
       client,
@@ -120,6 +144,7 @@ export async function handleOnboardingForm({ ack, body, client, logger }) {
         email: text('email'),
         website: text('website'),
         designers: values.designers?.value?.selected_users || [],
+        ...(values.welcome && { welcome }),
       },
     });
     return 'problems' in result ? result.problems : null;
@@ -132,6 +157,7 @@ export async function handleOnboardingForm({ ack, body, client, logger }) {
     title: 'New client',
     work: save(),
     fallback: 'name',
-    saved: 'Saved. The card has the details.',
+    saved: ts ? 'Saved. The card is up to date.' : 'Saved. The card is out for approval.',
+    keep: welcome,
   });
 }

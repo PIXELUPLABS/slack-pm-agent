@@ -743,8 +743,8 @@ export function createProposalTools(deps, conventions) {
   const proposeClientChannels = tool(
     'propose_client_channels',
     "Ask for a client's Slack channels to be made, named our way: #<short name>-internal for the team and " +
-      '#<short name>-pixelup shared with the client. Or for the full setup of a new client. Posts a card in the ' +
-      'onboarding channel; code makes the channels after an approver taps Approve. Open to the whole team.',
+      '#<short name>-pixelup shared with the client. Or for the full setup of a new client. Makes a card ' +
+      'for approval; code makes the channels after an approver taps Approve. Open to the whole team.',
     {
       client_name: z.string().max(80).describe('As the client writes it, e.g. "Acme Labs".'),
       what: z
@@ -752,7 +752,7 @@ export function createProposalTools(deps, conventions) {
         .describe(
           'channels = both channels with the team in them (use this when they just ask for channels). internal_only / ' +
             'client_only = just that one. full_setup = both channels, plus the Slack Connect invite to the client, ' +
-            'the dashboard and the welcome draft.',
+            'the dashboard and the welcome message.',
         ),
       short_name: z
         .string()
@@ -797,10 +797,15 @@ export function createProposalTools(deps, conventions) {
         (r) => r.permalink,
         () => '',
       );
-      const { approvers } = onboardingSettings(conventions);
+      const { approvers, cardsTo } = onboardingSettings(conventions);
+      const nameOf = (/** @type {string} */ id) => conventions.users[id]?.name || 'an approver';
+      // Only the person who gets it can open a direct message, so a link would be a dead end for everyone else.
+      const where = cardsTo
+        ? `Card sent to ${nameOf(cardsTo)} as a direct message`
+        : `Card posted in <#${channelId}>${link ? `: ${link}` : ''}`;
       return asResult(
-        `Card posted in <#${channelId}>${link ? `: ${link}` : ''}, for ${made}. Nothing is made until ` +
-          `${approvers.map((id) => conventions.users[id]?.name || 'an approver').join(' or ')} approves it. ` +
+        `${where}, for ${made}. Nothing is made until ` +
+          `${(cardsTo ? [cardsTo] : approvers).map(nameOf).join(' or ')} approves it. ` +
           'They can change it by replying in its thread. Approving does all of it, so there is no next step to propose.' +
           (record.test ? ' New client setup is in test mode, so approving it will not make anything yet. Say so.' : ''),
       );

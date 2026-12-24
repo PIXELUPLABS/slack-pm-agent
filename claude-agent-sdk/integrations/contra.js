@@ -1,12 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-import { buyerIn, earlierWork, invoicedTo, readPayment, rowsIn, timeOf } from './contra-payments.js';
+import { buyerIn, earlierWork, invoicedTo, readLink, readPayment, rowsIn, timeOf } from './contra-payments.js';
 import { contraAccessToken } from './contra-signin.js';
 import { CONTRA_MCP, serverUrl } from './mcp-servers.js';
 
 /**
- * Reading payments from Contra, and nothing else. The bot never writes anything there.
+ * Reading payment links and payments from Contra, and nothing else. The bot never writes anything there.
  *
  * THIS LOGIN CAN SEND MONEY, post jobs and message people as the account's owner. Contra has no read-only
  * login, so the limit is here: `read` refuses every tool that isn't in READ_TOOLS, and any that Contra doesn't
@@ -19,12 +19,16 @@ export const PAYMENTS_TOOL = 'list_contractor_transactions';
 const PROJECTS_TOOL = 'list_paid_projects';
 const INVOICES_TOOL = 'list_invoices_sent';
 const BUYERS_TOOL = 'list_payment_link_transactions';
-export const READ_TOOLS = new Set(['whoami', PAYMENTS_TOOL, PROJECTS_TOOL, INVOICES_TOOL, BUYERS_TOOL]);
+/** The payment links themselves, paid or not. */
+export const LINKS_TOOL = 'list_payment_links';
+export const READ_TOOLS = new Set(['whoami', PAYMENTS_TOOL, PROJECTS_TOOL, INVOICES_TOOL, BUYERS_TOOL, LINKS_TOOL]);
 
 const TIMEOUT_MS = 30_000;
 const MAX_PAGES = 4;
+const MAX_LINKS_PER_PAGE = 50;
 
 /** @typedef {import('./contra-payments.js').Payment} Payment */
+/** @typedef {import('./contra-payments.js').PaymentLink} PaymentLink */
 /** @typedef {{ name: string, inputSchema?: any, annotations?: { readOnlyHint?: boolean, destructiveHint?: boolean } }} Tool */
 
 /**
@@ -34,8 +38,8 @@ const MAX_PAGES = 4;
  */
 
 /**
- * What the log gave: how many entries, how many were payments, and the recent ones it could not understand.
- * @typedef {{ tool: string, rows: number, payments: number, unreadable: string[], error: string }} SourceReport
+ * What a list gave: how many entries, how many of them count, and the recent ones it could not understand.
+ * @typedef {{ tool: string, rows: number, used: number, unreadable: string[], error: string }} SourceReport
  */
 
 /**
@@ -122,13 +126,14 @@ export function sessionOf(client) {
  * @param {ContraSession} session
  * @param {string} tool
  * @param {(rows: any[]) => boolean} enough
+ * @param {number} [pageSize] - Contra refuses more than its own limit, which isn't the same for every list.
  * @returns {Promise<any[]>}
  */
-async function pagesOf(session, tool, enough) {
+async function pagesOf(session, tool, enough, pageSize = 100) {
   /** @type {any[]} */
   const rows = [];
   for (let pageIndex = 1; pageIndex <= MAX_PAGES; pageIndex++) {
-    const answer = await session.read(tool, { pageIndex, pageSize: 100 });
+    const answer = await session.read(tool, { pageIndex, pageSize });
     const page = rowsIn(answer);
     rows.push(...page);
     if (!page.length || pageIndex >= (answer.pageCount ?? MAX_PAGES) || enough(rows)) break;
@@ -197,39 +202,78 @@ async function addPayers(session, found, ownDomains) {
 }
 
 /**
- * What the signed-in account was paid since a moment, and how well it could be read.
- * @param {ContraSession} session
- * @param {{ ownDomains?: string[], since?: number, latest?: number }} [options] - `latest`: this many of the newest
- *   payments get a name even when they are older, so a person can check them.
- * @returns {Promise<{ payments: Payment[], sources: SourceReport[], tools: Tool[] }>} Newest first. Older payments
- *   can be in there too, without who paid.
+ * Read one list, and keep what went wrong instead of throwing it.
+ * @param {string} tool
+ * @param {(report: SourceReport) => Promise<void>} work
+ * @returns {Promise<SourceReport>}
  */
-export async function readContra(session, { ownDomains = [], since = 0, latest = 0 } = {}) {
-  const tools = await session.tools();
-  if (!tools.some((t) => t.name === PAYMENTS_TOOL)) return { payments: [], sources: [], tools };
+async function reportOn(tool, work) {
   /** @type {SourceReport} */
-  const report = { tool: PAYMENTS_TOOL, rows: 0, payments: 0, unreadable: [], error: '' };
-  /** @type {Array<{ payment: Payment, lookup: import('./contra-payments.js').Lookup }>} */
-  const found = [];
+  const report = { tool, rows: 0, used: 0, unreadable: [], error: '' };
   try {
-    const rows = await pagesOf(session, PAYMENTS_TOOL, (all) => timeOf(all.at(-1)) < since);
-    report.rows = rows.length;
-    for (const row of rows) {
-      const reading = readPayment(row);
-      if ('payment' in reading) found.push(reading);
-      else if ('unreadable' in reading && !(timeOf(row) && timeOf(row) < since)) {
-        report.unreadable.push(reading.unreadable);
-      }
-    }
-    report.payments = found.length;
-    found.sort((a, b) => b.payment.paidAt - a.payment.paidAt);
-    const wanted = found.filter(({ payment }, i) => i < latest || payment.paidAt >= since);
-    if (wanted.length) await addPayers(session, wanted, ownDomains);
+    await work(report);
   } catch (e) {
     report.error = /** @type {Error} */ (e).message;
   }
-  // Without who paid, a payment would get the wrong card. The next check tries again.
-  return { payments: report.error ? [] : found.map((f) => f.payment), sources: [report], tools };
+  return report;
+}
+
+/**
+ * The payment links made, and the payments that came in, since a moment, and how well they could be read.
+ * @param {ContraSession} session
+ * @param {{ ownDomains?: string[], since?: number, latest?: number }} [options] - `latest`: this many of the newest
+ *   payments get a name even when they are older, so a person can check them.
+ * @returns {Promise<{ payments: Payment[], links: PaymentLink[], sources: SourceReport[], tools: Tool[] }>} Newest
+ *   first. Older ones can be in there too, the payments without who paid. A list Contra doesn't offer has no source.
+ */
+export async function readContra(session, { ownDomains = [], since = 0, latest = 0 } = {}) {
+  const tools = await session.tools();
+  const offered = (/** @type {string} */ name) => tools.some((t) => t.name === name);
+  /** @type {SourceReport[]} */
+  const sources = [];
+  /** @type {Array<{ payment: Payment, lookup: import('./contra-payments.js').Lookup }>} */
+  let found = [];
+  /** @type {PaymentLink[]} */
+  const links = [];
+
+  if (offered(PAYMENTS_TOOL)) {
+    const report = await reportOn(PAYMENTS_TOOL, async (r) => {
+      const rows = await pagesOf(session, PAYMENTS_TOOL, (all) => timeOf(all.at(-1)) < since);
+      r.rows = rows.length;
+      for (const row of rows) {
+        const reading = readPayment(row);
+        if ('payment' in reading) found.push(reading);
+        else if ('unreadable' in reading && !(timeOf(row) && timeOf(row) < since)) {
+          r.unreadable.push(reading.unreadable);
+        }
+      }
+      r.used = found.length;
+      found.sort((a, b) => b.payment.paidAt - a.payment.paidAt);
+      const wanted = found.filter(({ payment }, i) => i < latest || payment.paidAt >= since);
+      if (wanted.length) await addPayers(session, wanted, ownDomains);
+    });
+    // Without who paid, a payment would get the wrong card. The next check tries again.
+    if (report.error) found = [];
+    sources.push(report);
+  }
+
+  if (offered(LINKS_TOOL)) {
+    const made = (/** @type {any} */ row) => Date.parse(row?.createdAt) || 0;
+    sources.push(
+      await reportOn(LINKS_TOOL, async (r) => {
+        const rows = await pagesOf(session, LINKS_TOOL, (all) => made(all.at(-1)) < since, MAX_LINKS_PER_PAGE);
+        r.rows = rows.length;
+        for (const row of rows) {
+          const reading = readLink(row);
+          if ('link' in reading) links.push(reading.link);
+          else if ('unreadable' in reading && !(made(row) && made(row) < since)) r.unreadable.push(reading.unreadable);
+        }
+        r.used = links.length;
+        links.sort((a, b) => b.createdAt - a.createdAt);
+      }),
+    );
+  }
+  return { payments: found.map((f) => f.payment), links, sources, tools };
 }
 
 /**

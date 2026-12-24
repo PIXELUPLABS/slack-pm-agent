@@ -17,7 +17,8 @@ import {
 import { approversFor, draftBlocks, gapsIn, isLive, loadDraft, sendSettings } from './draft-record.js';
 
 /**
- * THE ONLY CODE THAT POSTS IN A CLIENT CHANNEL. Nothing else in this app may.
+ * THE ONLY CODE THAT POSTS IN A CLIENT CHANNEL. Nothing else in this app may. It has two ways in: `sendApprovedDraft`
+ * for updates and recaps, and `sendWelcome`, at the end, for the first message a new client gets.
  *
  * `sendApprovedDraft` is called when someone taps Approve on a daily update or a call recap. It trusts nothing
  * it is told except who tapped and on which message: the text, the client and the state of the draft are read
@@ -255,6 +256,47 @@ export async function sendApprovedDraft({
     }
   } finally {
     inFlight.delete(id);
+  }
+}
+
+/**
+ * Post a new client's welcome message in the channel that was made for them. Only `approveOnboarding` calls this, for
+ * a card an approver just approved, with the text that was on it.
+ *
+ * It is posted once: the message carries the card's id, which is looked for first, and again when Slack doesn't say
+ * whether it was posted.
+ * @param {{ client: WebClient, sender: WebClient, card: { channelId: string, ts: string }, targetId: string, name: string, text: string, logger?: Logger }} args - `name`: what the client's channel must be called.
+ * @returns {Promise<SendResult>}
+ */
+export async function sendWelcome({ client, sender, card, targetId, name, text, logger = console }) {
+  /** @param {string} reason @returns {SendResult} */
+  const refused = (reason) => ({ status: 'refused', reason });
+  const info = /** @type {any} */ ((await client.conversations.info({ channel: targetId })).channel);
+  if (info?.name !== name || classifyChannelName(info.name).kind !== 'client-external') {
+    return refused(`#${info?.name || targetId} isn’t the client’s channel, so I posted nothing`);
+  }
+  if (!text.trim() || PINGS.test(text) || gapsIn(text).length) return refused('the text can’t be sent as it is');
+
+  const find = () => findSent({ client, targetId, channelId: card.channelId, rootTs: card.ts });
+  const before = await find();
+  if (before) return { status: 'sent', ts: before, targetId };
+  try {
+    const res = await sender.chat.postMessage({
+      channel: targetId,
+      text,
+      link_names: false,
+      unfurl_links: false,
+      unfurl_media: false,
+      metadata: { event_type: SENT_EVENT, event_payload: { draft: draftId(card.channelId, card.ts) } },
+    });
+    logger.info(`Welcome sent: ${JSON.stringify({ channel: targetId, ts: res.ts, text })}`);
+    return { status: 'sent', ts: /** @type {string} */ (res.ts), targetId };
+  } catch (e) {
+    const error = /** @type {any} */ (e);
+    const said = error.data?.error || (error.code === 'slack_webapi_rate_limited_error' ? 'ratelimited' : '');
+    if (said && !UNSURE_ERRORS.has(said)) return { status: 'failed', reason: said };
+    const after = await find().catch(() => null);
+    return after ? { status: 'sent', ts: after, targetId } : { status: 'unknown', reason: error.message };
   }
 }
 

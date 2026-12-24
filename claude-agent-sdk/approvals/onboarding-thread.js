@@ -1,16 +1,18 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { readOnboardingReply } from '../agent/card-edit.js';
+import { exactText, readReply } from '../agent/draft-edit.js';
 import { createPeople, whoAmI } from '../schedules/draft-pipeline.js';
 import { escapeMrkdwn } from './card-builder.js';
 import { answerInThread, asLines, inTurn, newReplies, readThread } from './card-replies.js';
-import { canEdit, submitForm, suggestKey } from './onboarding.js';
+import { canEdit, submitForm, suggestKey, welcomeFor } from './onboarding.js';
 import { hostOf } from './onboarding-match.js';
 import {
   approveLabel,
   assertCardChannel,
   channelNames,
   dismissLabel,
+  isCardPlace,
   loadCard,
   onboardingSettings,
   recentCards,
@@ -21,7 +23,8 @@ import {
  *
  * A reply does what the Edit form does, through the same checks, and never more: it cannot approve, create or invite
  * anything. Only approvers' replies count, as with the form. An email address has to be written in the thread, because
- * someone will be invited with it.
+ * someone will be invited with it. The welcome message is changed the way every client draft is: only what they ask
+ * for, and "use this:" takes their text as it is.
  */
 
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
@@ -60,9 +63,10 @@ async function inWords(r, nameOf) {
     `Channel short name: ${r.key || 'missing'}`,
     `Designers: ${designers.join(', ') || 'none picked'}`,
     `Setup: ${setup}`,
-    r.title && `Paid for: ${r.title}`,
+    r.title && `${r.paid_at ? 'Paid for' : 'Payment link, not paid yet'}: ${r.title}`,
     r.payer && `Paid by: ${r.payer}`,
     r.note && `Note: ${r.note}`,
+    r.welcome && `The welcome message the client gets:\n${r.welcome}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -84,6 +88,7 @@ async function differences(before, after, nameOf) {
     before.designers.join() !== after.designers.join() &&
       (designers.length ? `the designers are ${listed(designers)}` : 'no designers are picked'),
     before.just !== after.just && SETUP_TEXT[after.just],
+    after.welcome_own && before.welcome !== after.welcome && 'the welcome message is the new one',
   ].filter((d) => typeof d === 'string');
 }
 
@@ -101,7 +106,7 @@ export async function answerOnboardingReplies({
   query: queryFn = query,
 }) {
   const settings = onboardingSettings(conventions);
-  if (!settings.enabled || !channelId || channelId !== settings.channel) return false;
+  if (!settings.enabled || !(await isCardPlace({ client, settings, channelId }))) return false;
   const { teamId, botUserId } = await whoAmI(client);
 
   return inTurn(`${channelId}:${rootTs}`, async () => {
@@ -124,13 +129,23 @@ export async function answerOnboardingReplies({
         await say('I can only read text here. What should change?');
         return true;
       }
-      const answer = await readOnboardingReply({
-        card: await inWords(record, nameOf),
-        roster: await rosterFor({ conventions, people }),
-        earlier: await asLines({ messages: earlier, botUserId, people }),
-        replies,
-        query: queryFn,
-      });
+      const last = fresh[fresh.length - 1];
+      for (const [, id] of (last.text || '').matchAll(/<@([A-Z0-9]+)/g)) await people.get(id);
+      const exact = exactText(last.text, people.nameOf);
+      if (exact && record.just) {
+        await say('This card only makes channels, so there is no welcome message to change.');
+        return true;
+      }
+      /** @type {import('../agent/card-edit.js').OnboardingAnswer} */
+      const answer = exact
+        ? { action: 'edit', changes: {} }
+        : await readOnboardingReply({
+            card: await inWords(record, nameOf),
+            roster: await rosterFor({ conventions, people }),
+            earlier: await asLines({ messages: earlier, botUserId, people }),
+            replies,
+            query: queryFn,
+          });
       if (answer.action === 'none') return true;
       if (answer.action === 'approve') {
         await say(`I only start from the button. Tap *${approveLabel(record)}* on the card and I’ll do it.`);
@@ -155,10 +170,30 @@ export async function answerOnboardingReplies({
         await say(question);
         return true;
       }
+      let flag = '';
+      if (exact) typed.welcome = exact.text;
+      else if (answer.changes.welcome && !typed.just) {
+        // With the other changes already in it, so that a new name is in there too.
+        const { welcome } = await welcomeFor({ client, conventions, before: record, after: { ...record, ...typed } });
+        const edit = await readReply({
+          clientName: typed.name || 'not known yet',
+          text: welcome,
+          earlier: await asLines({ messages: [...earlier, ...fresh], botUserId, people }),
+          replies: [answer.changes.welcome],
+          nameOf: people.nameOf,
+          query: queryFn,
+        });
+        if (edit.action !== 'edit') {
+          await say(edit.action === 'question' ? edit.question : 'What should be different in the welcome message?');
+          return true;
+        }
+        typed.welcome = edit.text;
+        flag = edit.flag;
+      }
       const result = await submitForm({
         client,
         conventions,
-        userId: fresh[fresh.length - 1].user,
+        userId: last.user,
         typed,
         channelId,
         ts: rootTs,
@@ -176,7 +211,8 @@ export async function answerOnboardingReplies({
       const what = changed.length
         ? `I changed the card: ${escapeMrkdwn(listed(changed))}.`
         : 'OK, it’s up for approval.';
-      await say(`${what} Check it, then tap *${approveLabel(result.card.record)}*.`);
+      const watch = flag ? ` Is the client meant to read this? ${escapeMrkdwn(flag)}.` : '';
+      await say(`${what}${watch} Check it, then tap *${approveLabel(result.card.record)}*.`);
     } catch (e) {
       logger.error(`New client card ${rootTs}: could not work out a reply: ${/** @type {Error} */ (e).message}`);
       await say('I couldn’t work that one out. Say it another way, or tap *Edit* on the card.');
@@ -201,6 +237,7 @@ async function rosterFor({ conventions, people }) {
  */
 async function apply({ record, changes, said, people }) {
   const { name, website, email, key, designers, just } = record;
+  /** @type {import('./onboarding.js').Typed} */
   const typed = { name, website, email, key, designers, just };
   let question = '';
   if (changes.name) {

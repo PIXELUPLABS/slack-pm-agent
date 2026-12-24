@@ -109,13 +109,14 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @typedef {Object} OnboardingConfig
  * @property {boolean} [enabled]
  * @property {boolean} [dry_run] - On unless exactly false. Cards go to `silence_alerts.test_channel`, and approving one creates nothing.
- * @property {string} channel - Slack channel ID the cards are posted in. They show the client's email, so an internal one.
+ * @property {string} [cards_to] - Slack user ID who gets every card as a direct message, and so is the one who approves. Without it, cards go to `channel`.
+ * @property {string} channel - Slack channel ID, an internal one. News about the Contra connection goes there, and the cards when there is no `cards_to`.
  * @property {string[]} approvers - Slack user IDs who can approve, edit and start one, and get the Contra sign-in link.
  * @property {string[]} team - Slack user IDs added to both channels of every new client.
- * @property {string} [welcome_sender] - Asked to send the welcome message. The first approver when absent.
+ * @property {string} [welcome_sender] - Slack user ID the welcome message tells a client to turn to. The first approver when absent.
  * @property {string} [dashboard_owner] - Asked to make the dashboard while the bot can't.
  * @property {boolean} [create_dashboard] - Ask the dashboard to make the project itself. It can't yet, so leave this off.
- * @property {string} payments_since - YYYY-MM-DD, IST. Contra payments from before this day are ignored.
+ * @property {string} payments_since - YYYY-MM-DD, IST. Contra payment links and payments from before this day are ignored.
  * @property {number} [check_minutes] - How often to look at Contra.
  */
 
@@ -135,7 +136,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {ProgressUpdatesConfig} [progress_updates] - Drafts the main client update on the configured days and posts it in each client's internal channel, then reminds the lead designer once at `reminder_hour`. Clients, `dry_run`, `test_channel`, `pause_dates` and timezone all come from `silence_alerts`. Not to be confused with `client_updates`, the older ClickUp-based drafts (off).
  * @property {DailyUpdatesConfig} [daily_updates] - Short Monday/Wednesday/Thursday updates, drafted for approval. Clients, `dry_run`, `test_channel` and `pause_dates` come from `silence_alerts`.
  * @property {ClientSendsConfig} [client_sends] - Who may approve daily updates and call recaps, and which clients really get them.
- * @property {OnboardingConfig} [onboarding] - A client payment on Contra (or a start by hand) becomes a card, and approving it creates both Slack channels, invites the team and the client, and drafts the welcome.
+ * @property {OnboardingConfig} [onboarding] - A new payment link on Contra, a payment without one, or a start by hand becomes a card. Approving it creates both Slack channels, adds the team, sends the welcome message on the card, and invites the client.
  * @property {CallRecapsConfig} [call_recaps] - After a client call, posts internal notes and a client-ready recap in that client's internal channel, from the Fireflies and tl;dv notes. Clients, `dry_run` and `test_channel` come from `silence_alerts`; the notes channels from `meeting_transcripts` and `tldv_sales_threads`.
  * @property {{ enabled?: boolean, tldv_channel_id: string, sales_channel_id: string, lookback_days?: number, max_hours_after_call?: number }} [tldv_sales_threads] - Copies each tl;dv call-notes post from `tldv_channel_id` into the thread of the matching PIXELUP Leads "A call was booked" message in `sales_channel_id`. Matched by the lead's name or business in the tl;dv title plus the booked call time; `lookback_days` bounds the #sales history read, `max_hours_after_call` how long after the call the notes may arrive.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[], quiet_hours?: { from: number, until: number, timezone: string } }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message. No reminder is posted during `quiet_hours` (whole hours, `from` up to but not including `until`; may run past midnight): one that falls due then waits until they end.
@@ -813,10 +814,13 @@ function onboardingProblems(ob, data) {
       problems.push(`onboarding.${field} must be a non-empty array of Slack user IDs`);
     }
   }
-  for (const field of ['welcome_sender', 'dashboard_owner']) {
+  for (const field of ['cards_to', 'welcome_sender', 'dashboard_owner']) {
     if (ob[field] !== undefined && !isUser(ob[field])) {
       problems.push(`onboarding.${field} must be a Slack user ID when present`);
     }
+  }
+  if (isUser(ob.cards_to) && Array.isArray(ob.approvers) && !ob.approvers.includes(ob.cards_to)) {
+    problems.push('onboarding.cards_to must be one of onboarding.approvers, or nobody could approve a card');
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ob.payments_since || '') || Number.isNaN(Date.parse(ob.payments_since))) {
     problems.push('onboarding.payments_since must be a date like 2026-12-24');

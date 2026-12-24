@@ -3,8 +3,19 @@ import { beforeEach, describe, it, mock } from 'node:test';
 
 import { loadCard, newRecord, postCard } from '../../approvals/onboarding-record.js';
 import { answerOnboardingReplies, catchUpOnReplies } from '../../approvals/onboarding-thread.js';
+import { welcomeMessage } from '../../approvals/onboarding-welcome.js';
 import { resetResolverCache } from '../../config/resolver.js';
-import { BOT, CONTACT, conventionsOf, DESIGNER, fakeSlack, ist, TEAM, tsOf } from '../fixtures/fake-slack.js';
+import {
+  BOT,
+  CONTACT,
+  conventionsOf,
+  DESIGNER,
+  fakeSlack,
+  ist,
+  setWelcomeLinks,
+  TEAM,
+  tsOf,
+} from '../fixtures/fake-slack.js';
 
 const LEAD = 'U0LEADLEAD';
 const OPS = 'U0OPSOPS01';
@@ -30,7 +41,8 @@ const conv = (over = {}) => ({
 });
 
 /** A card for Zeta that waits, and ways to reply under it. @param {any} [fields] */
-async function setUp(fields = {}) {
+async function setUp(fields = {}, conventions = conv()) {
+  setWelcomeLinks();
   const slack = fakeSlack({ [SALES]: [] });
   slack.clock.now = NOW;
   slack.channels.push({ id: SALES, name: 'sales', is_member: true });
@@ -42,35 +54,40 @@ async function setUp(fields = {}) {
     key: 'zeta',
     paid_at: NOW,
     test: false,
+    welcome: welcomeMessage({ name: 'Zeta', website: 'zeta.example', contact: 'Lee' }),
     ...fields,
   });
-  const card = await postCard({ client: slack.client, conventions: conv(), record });
+  const card = await postCard({ client: slack.client, conventions, record });
+  const { channelId } = card;
   let at = NOW + 60_000;
   /** Write in the thread. @param {string} text @param {string} [user] */
   const write = (text, user = LEAD) => {
     at += 60_000;
     slack.clock.now = at + 1000;
-    slack.store[SALES].push({ type: 'message', user, text, ts: tsOf(at), thread_ts: card.ts });
+    slack.store[channelId].push({ type: 'message', user, text, ts: tsOf(at), thread_ts: card.ts });
   };
-  /** Write, and let the bot answer. @param {string} text @param {any} [answer] - What the model says. */
-  const reply = async (text, answer, { user = LEAD, conventions = conv() } = {}) => {
-    write(text, user);
-    const query = model(answer);
-    const args = { client: slack.client, conventions, channelId: SALES, rootTs: card.ts, logger: quiet, query };
+  /** Write, and let the bot answer. @param {string} text @param {any[]} answers - What the model says, turn by turn. */
+  const reply = async (text, ...answers) => {
+    write(text);
+    const query = model(...answers);
+    const args = { client: slack.client, conventions, channelId, rootTs: card.ts, logger: quiet, query };
     const handled = await answerOnboardingReplies(args);
     return { query, handled };
   };
   const now = async () =>
-    /** @type {any} */ (await loadCard({ client: slack.client, channelId: SALES, ts: card.ts, botUserId: BOT })).record;
-  const answers = () => slack.store[SALES].filter((m) => m.user === BOT && m.thread_ts).map((m) => m.text);
+    /** @type {any} */ (await loadCard({ client: slack.client, channelId, ts: card.ts, botUserId: BOT })).record;
+  const answers = () => slack.store[channelId].filter((m) => m.user === BOT && m.thread_ts).map((m) => m.text);
   return { slack, card, write, reply, now, answers };
 }
 
-/** @param {any} answer @returns {any} */
-const model = (answer) =>
-  mock.fn(async function* () {
+/** @param {any[]} answers - One for each turn, the last one again after that. @returns {any} */
+const model = (...answers) => {
+  let turn = 0;
+  return mock.fn(async function* () {
+    const answer = answers[Math.min(turn++, answers.length - 1)];
     yield { type: 'assistant', message: { content: [{ type: 'text', text: JSON.stringify(answer) }] } };
   });
+};
 const edit = (/** @type {any} */ changes) => ({ action: 'edit', changes });
 
 beforeEach(() => {
@@ -156,10 +173,12 @@ describe('replying to a new client’s card', () => {
   });
 
   it('listens to approvers only, stays quiet when it isn’t meant, and says so when it fails', async () => {
-    const { reply, answers } = await setUp();
-    const ignored = await reply('rename it', edit({ name: 'X' }), { user: OPS });
-    assert.strictEqual(ignored.query.mock.callCount(), 0);
-    assert.strictEqual(ignored.handled, true);
+    const { reply, write, answers, slack, card } = await setUp();
+    write('rename it', OPS);
+    const query = model(edit({ name: 'X' }));
+    const at = { client: slack.client, conventions: conv(), logger: quiet, query };
+    assert.strictEqual(await answerOnboardingReplies({ ...at, channelId: SALES, rootTs: card.ts }), true);
+    assert.strictEqual(query.mock.callCount(), 0);
     await reply('thanks!', { action: 'none' });
     assert.deepStrictEqual(answers(), []);
     await reply('hm', { action: 'dance' });
@@ -186,5 +205,71 @@ describe('replying to a new client’s card', () => {
     assert.strictEqual(await answerOnboardingReplies({ ...at, channelId: 'C0OTHER', rootTs: card.ts }), false);
     slack.store[SALES].push({ type: 'message', user: LEAD, text: 'hello', ts: '1.0' });
     assert.strictEqual(await answerOnboardingReplies({ ...at, channelId: SALES, rootTs: '1.0' }), false);
+  });
+});
+
+describe('replying about the welcome message', () => {
+  const draftEdit = (/** @type {string} */ text) => ({ action: 'edit', text });
+
+  it('takes "use this:" word for word, without a model turn', async () => {
+    const { reply, now, answers } = await setUp();
+    const { query } = await reply('use this: Hi Zeta, *welcome*!\n• First, the form');
+    assert.strictEqual(query.mock.callCount(), 0);
+    const { welcome, welcome_own } = await now();
+    assert.strictEqual(welcome, 'Hi Zeta, *welcome*!\n• First, the form');
+    assert.strictEqual(welcome_own, true);
+    assert.match(answers()[0], /the welcome message is the new one/);
+  });
+
+  it('changes only what was asked, with the other changes of the same reply already in it', async () => {
+    const { reply, now, answers } = await setUp();
+    const before = (await now()).welcome;
+    const { query } = await reply(
+      'they are called Yotta, and say we start on Monday',
+      edit({ name: 'Yotta', welcome: 'say we start on Monday' }),
+      draftEdit('Welcome, we start on Monday!'),
+    );
+    const { prompt } = query.mock.calls[1].arguments[0];
+    assert.match(prompt, /say we start on Monday/);
+    assert.match(prompt, /a=Yotta/, 'the text to change has the new name in its link');
+    const after = await now();
+    assert.notStrictEqual(after.welcome, before);
+    assert.match(after.welcome, /we start on Monday/);
+    assert.strictEqual(after.name, 'Yotta');
+    assert.match(answers()[0], /Yotta.*and the welcome message is the new one/);
+  });
+
+  it('asks when the change isn’t clear, and changes nothing', async () => {
+    const { reply, now, answers } = await setUp();
+    const before = await now();
+    await reply('fix the link', edit({ welcome: 'fix the link' }), {
+      action: 'question',
+      question: 'Which link should it be?',
+    });
+    assert.deepStrictEqual(await now(), before);
+    assert.match(answers()[0], /Which link should it be\?/);
+  });
+
+  it('fills in a link that was missing, so the card can be approved', async () => {
+    const text = 'Book the kickoff call: [add the kickoff call link]';
+    const { reply, now, slack, card } = await setUp({ welcome: text, welcome_own: true, email: 'jo@zeta.example' });
+    const blocks = () => JSON.stringify(slack.store[SALES].find((m) => m.ts === card.ts)?.blocks);
+    assert.ok(!blocks().includes('onboarding_approve'));
+    await reply(
+      'the kickoff link is https://cal.example/k',
+      edit({ welcome: 'the kickoff link is https://cal.example/k' }),
+      draftEdit('Book the kickoff call: https://cal.example/k'),
+    );
+    assert.match((await now()).welcome, /https:\/\/cal\.example\/k/);
+    assert.match(blocks(), /onboarding_approve/);
+  });
+
+  it('works the same in a direct message', async () => {
+    const { card, reply, now, answers } = await setUp({}, conv({ cards_to: LEAD }));
+    assert.strictEqual(card.channelId, `D0${LEAD}`);
+    const { handled } = await reply('use this: Hello Zeta');
+    assert.strictEqual(handled, true);
+    assert.strictEqual((await now()).welcome, 'Hello Zeta');
+    assert.strictEqual(answers().length, 1);
   });
 });

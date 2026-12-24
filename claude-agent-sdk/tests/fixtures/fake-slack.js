@@ -49,6 +49,13 @@ export function conventionsOf(over = {}, progress_updates = undefined) {
   };
 }
 
+/** Somewhere for the welcome message's links to go. Without them no new client can be approved. */
+export function setWelcomeLinks() {
+  process.env.WELCOME_ONBOARDING_FORM_URL = 'https://forms.example/on?a={client}&b={website}';
+  process.env.WELCOME_BRAND_FORM_URL = 'https://forms.example/brand';
+  process.env.WELCOME_KICKOFF_URL = 'https://cal.example/kickoff';
+}
+
 /** An error as Slack's client throws it. @param {string} error */
 export const slackError = (error) => Object.assign(new Error(`An API error occurred: ${error}`), { data: { error } });
 
@@ -127,6 +134,13 @@ export function fakeSlack(messages) {
           has_more: more,
           response_metadata: { next_cursor: more ? String(from + args.limit) : '' },
         };
+      }),
+      // The direct message with someone. The same one each time.
+      open: mock.fn(async (/** @type {any} */ { users: user }) => {
+        const id = `D0${user}`;
+        if (!channels.some((c) => c.id === id)) channels.push({ id, name: '', is_im: true, user });
+        store[id] ??= [];
+        return { ok: true, channel: { id, is_im: true, user } };
       }),
       create: mock.fn(async (/** @type {any} */ { name, is_private }) => {
         if (channels.some((c) => c.name === name)) throw slackError('name_taken');

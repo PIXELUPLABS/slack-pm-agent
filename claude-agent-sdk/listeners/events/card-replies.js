@@ -2,7 +2,7 @@ import { CHANGE_HINT } from '../../approvals/card-builder.js';
 import { answerInThread, inTurn, readThread } from '../../approvals/card-replies.js';
 import { answerDashboardReplies } from '../../approvals/dashboard-thread.js';
 import { canEdit } from '../../approvals/onboarding.js';
-import { loadCard, onboardingSettings } from '../../approvals/onboarding-record.js';
+import { isCardPlace, loadCard, onboardingSettings } from '../../approvals/onboarding-record.js';
 import { answerOnboardingReplies } from '../../approvals/onboarding-thread.js';
 import { proposalStore } from '../../approvals/store.js';
 import { loadConventions } from '../../config/index.js';
@@ -12,6 +12,8 @@ import { sessionStore } from '../../thread-context/index.js';
 /**
  * Replies in the thread of a card that waits for approval, for the cards that code changes itself: new clients and
  * dashboards. The agent changes the cards it made (`message.js`), and client drafts have their own listener.
+ *
+ * A new client's card can be in a direct message. Everything else there is a conversation with the agent.
  */
 
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
@@ -26,7 +28,7 @@ const EXPIRED = 'This card has expired, so I can’t change it any more.';
 export async function answersCardReplies({ client, conventions, channelId, threadTs, botUserId }) {
   if (proposalStore.waitingIn(channelId, threadTs).some((p) => p.type === 'dashboard_sync')) return true;
   const settings = onboardingSettings(conventions);
-  if (!settings.enabled || channelId !== settings.channel || !botUserId) return false;
+  if (!settings.enabled || !botUserId || !(await isCardPlace({ client, settings, channelId }))) return false;
   const card = await loadCard({ client, channelId, ts: threadTs, botUserId });
   return Boolean(card && canEdit(card.record));
 }
@@ -37,14 +39,14 @@ export async function answersCardReplies({ client, conventions, channelId, threa
  */
 export async function handleCardReply({ client, context, event, logger }) {
   const e = /** @type {any} */ (event);
-  if (e.channel_type === 'im' || !e.thread_ts || e.thread_ts === e.ts || !e.user) return;
+  if (!e.thread_ts || e.thread_ts === e.ts || !e.user) return;
   if (e.bot_id || e.user === context.botUserId) return;
   if (e.subtype && !['file_share', 'thread_broadcast'].includes(e.subtype)) return;
   const conventions = loadConventions();
   const at = { client, conventions, channelId: e.channel, rootTs: e.thread_ts, logger };
   try {
-    if (await answerDashboardReplies(at)) return;
-    if (await answerOnboardingReplies(at)) return;
+    if (e.channel_type !== 'im' && (await answerDashboardReplies(at))) return;
+    if ((await answerOnboardingReplies(at)) || e.channel_type === 'im') return;
     // Only a card starts its thread with a message of the bot's, so most replies end here without asking Slack.
     if (e.parent_user_id === context.botUserId) await sayIfExpired({ ...at, seen: e.ts });
   } catch (err) {

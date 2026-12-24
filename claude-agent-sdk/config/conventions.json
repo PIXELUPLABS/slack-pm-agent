@@ -442,6 +442,7 @@
   "onboarding": {
     "enabled": true,
     "dry_run": true,
+    "cards_to": "U0760QB4EGZ",
     "channel": "C0C9CGAKLFR",
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "team": ["U0760QB4EGZ", "U09RKSU0QSX", "U0BGHN9J4QZ"],

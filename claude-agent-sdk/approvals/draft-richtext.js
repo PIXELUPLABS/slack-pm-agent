@@ -166,3 +166,18 @@ export function fromRichText(block) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/**
+ * A person's own words for a client, as they are, except that nothing in them may ping anyone.
+ * @param {string} given
+ * @param {(userId: string) => string} nameOf
+ * @returns {{ text: string, untagged: boolean }}
+ */
+export function withoutTags(given, nameOf) {
+  const text = given
+    .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => nameOf(id))
+    .replace(/<![^>]*>/g, '')
+    .replace(/(^|\s)@(?:here|channel|everyone)\b/gi, '$1')
+    .trim();
+  return { text, untagged: text !== given };
+}

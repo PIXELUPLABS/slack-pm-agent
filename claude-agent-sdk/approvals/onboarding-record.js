@@ -1,3 +1,4 @@
+import { gapsIn } from '../agent/draft-rules.js';
 import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
 import { isEmail } from '../integrations/contra-payments.js';
 import { findOwnPosts } from '../schedules/draft-pipeline.js';
@@ -6,6 +7,9 @@ import { hostOf, squash } from './onboarding-match.js';
 
 /**
  * A new client being set up, as it is kept in Slack: one card, with everything about it as hidden metadata.
+ *
+ * With `cards_to` in config the card is a direct message to that person, and shows all there is to approve: who, which
+ * channels, and the welcome message word for word. In a dry run it goes to the test channel instead.
  *
  * That card is the only record. A restart or a redeploy loses nothing, and whatever happens next is decided from
  * the card as Slack shows it at that moment. Every change raises `rev`, and a button only works on the `rev` it was
@@ -23,6 +27,13 @@ export const RUN_LIFE_MS = 10 * 60 * 1000;
 const RESERVED = new Set(['pixelup', 'designengineering', 'content', 'team', 'sales']);
 /** Room for "-internal" in Slack's 80 characters. */
 const MAX_KEY = 60;
+/** Slack takes more, but cuts or splits long messages. */
+export const MAX_WELCOME_CHARS = 3500;
+/** What fits in one block of a card. */
+const MAX_BLOCK_CHARS = 2900;
+
+/** The direct message cards go to, by who is asking and who gets them. @type {WeakMap<WebClient, Map<string, string>>} */
+const directMessages = new WeakMap();
 
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
 /** @typedef {import('../config/index.js').Conventions} Conventions */
@@ -39,7 +50,7 @@ const MAX_KEY = 60;
  * @property {'sending' | 'sent' | 'none' | 'unsure'} [invite]
  * @property {'made' | 'by_hand'} [dashboard]
  * @property {boolean} [intro] - The first message in the internal channel.
- * @property {boolean} [welcome] - The welcome draft.
+ * @property {'sending' | 'sent' | 'unsure'} [welcome] - The welcome message in the client's channel.
  *
  * @typedef {Object} Onboarding
  * @property {string} id
@@ -51,13 +62,18 @@ const MAX_KEY = 60;
  * @property {string} key - `{key}-pixelup`, `{key}-internal` and the dashboard's link.
  * @property {string[]} designers - Slack user IDs, besides the core team.
  * @property {string[]} payments - The Contra payments this card covers.
- * @property {string} title - What was paid for.
- * @property {number} paid_at
+ * @property {string[]} links - The Contra payment links it covers (their slugs).
+ * @property {number} link_at - When the link was made, or 0.
+ * @property {boolean} guessed - The name is a guess from the link's title, and nobody has checked it.
+ * @property {string} title - What the link or the payment is for.
+ * @property {number} paid_at - 0 while nothing was paid.
  * @property {string} payer
  * @property {string} paid_before - What else the same person paid us for, or ''.
  * @property {string} started_by - Slack user ID, when it was started by hand.
  * @property {'' | 'both' | 'internal' | 'client'} just - Only make these channels: nobody from the client is invited,
  *   and there is no dashboard or welcome. '' is the full setup.
+ * @property {string} welcome - What the client gets, word for word, or '' when nothing is sent.
+ * @property {boolean} welcome_own - Someone changed that text, so it no longer follows the template.
  * @property {string} note - A warning shown on the card. For `existing`: how we know them.
  * @property {string} found_internal - The channel that already had this name when the card was drawn, or ''.
  * @property {string} found_client
@@ -83,6 +99,7 @@ export function onboardingSettings(conventions) {
   return {
     enabled: cfg.enabled === true,
     dryRun,
+    cardsTo: dryRun ? '' : cfg.cards_to || '',
     channel: (dryRun ? conventions.silence_alerts?.test_channel : cfg.channel) || '',
     approvers: cfg.approvers || [],
     team: cfg.team || [],
@@ -108,12 +125,17 @@ export const newRecord = (fields) => ({
   key: '',
   designers: [],
   payments: [],
+  links: [],
+  link_at: 0,
+  guessed: false,
   title: '',
   paid_at: 0,
   payer: '',
   paid_before: '',
   started_by: '',
   just: '',
+  welcome: '',
+  welcome_own: false,
   note: '',
   found_internal: '',
   found_client: '',
@@ -152,6 +174,37 @@ export function fieldProblems({ name, website, email, key }, settings) {
   } else if (/-(?:pixelup|internal)$/.test(key)) problems.key = 'Leave out “-pixelup” and “-internal”. I add those.';
   else if (RESERVED.has(squash(key))) problems.key = 'That name is taken by one of our own channels.';
   return problems;
+}
+
+// ---- Where cards are ------------------------------------------------------------------------------
+
+/**
+ * The direct message with whoever gets the cards, or the channel for them.
+ * @param {WebClient} client
+ * @param {OnboardingSettings} settings
+ * @returns {Promise<string>} Its ID, or ''.
+ */
+export async function cardPlace(client, { cardsTo, channel }) {
+  if (!cardsTo) return channel;
+  const known = directMessages.get(client) || new Map();
+  directMessages.set(client, known);
+  if (!known.has(cardsTo)) {
+    const opened = /** @type {any} */ (await client.conversations.open({ users: cardsTo, return_im: true })).channel;
+    if (!opened?.id || !opened.is_im || opened.user !== cardsTo) {
+      throw new Error('Slack didn’t open the direct message new client cards go to');
+    }
+    known.set(cardsTo, opened.id);
+  }
+  return known.get(cardsTo);
+}
+
+/**
+ * Whether cards are in this channel. Asks Slack nothing about a channel that can't be the one.
+ * @param {{ client: WebClient, settings: OnboardingSettings, channelId: string }} args
+ */
+export async function isCardPlace({ client, settings, channelId }) {
+  if (!channelId || channelId.startsWith('D') !== Boolean(settings.cardsTo)) return false;
+  return channelId === (await cardPlace(client, settings));
 }
 
 // ---- Reading and writing the card -----------------------------------------------------------------
@@ -198,29 +251,31 @@ export async function loadCard({ client, channelId, ts, botUserId }) {
  * @returns {Promise<Card[]>}
  */
 export async function recentCards({ client, settings, now = Date.now() }) {
-  if (!settings.channel) return [];
+  const channelId = await cardPlace(client, settings);
+  if (!channelId) return [];
   const posts = await findOwnPosts({
     client,
-    channelId: settings.channel,
+    channelId,
     oldestTs: ((now - CARD_LOOKBACK_MS) / 1000).toFixed(6),
     eventType: ONBOARDING_EVENT,
     match: (payload) => typeof payload.data === 'string',
   });
   return posts
-    .map(({ ts, payload }) => ({ channelId: settings.channel, ts, record: newRecord(JSON.parse(payload.data)) }))
+    .map(({ ts, payload }) => ({ channelId, ts, record: newRecord(JSON.parse(payload.data)) }))
     .filter(({ record }) => record.test === settings.dryRun)
     .sort((a, b) => Number(b.ts) - Number(a.ts));
 }
 
 /**
- * Cards hold a client's email, so they go to the one channel in config, and only while it is ours alone.
+ * Cards hold a client's email, so they go to the one person in config, or to the one channel, and only while that
+ * channel is ours alone.
  * @param {{ client: WebClient, conventions: Conventions, channelId: string }} args
  */
 export async function assertCardChannel({ client, conventions, channelId }) {
   const settings = onboardingSettings(conventions);
   const refuse = (/** @type {string} */ why) => new Error(`Refusing to post a new client's card: ${why}`);
-  if (!channelId || channelId !== settings.channel) throw refuse('it is not the onboarding channel');
-  await assertOurs({ client, conventions, channelId });
+  if (!(await isCardPlace({ client, settings, channelId }))) throw refuse('it is not where these cards go');
+  if (!settings.cardsTo) await assertOurs({ client, conventions, channelId });
 }
 
 /**
@@ -250,10 +305,11 @@ const metadata = (record) => ({
  */
 export async function postCard({ client, conventions, record }) {
   const settings = onboardingSettings(conventions);
-  await assertCardChannel({ client, conventions, channelId: settings.channel });
+  const channelId = await cardPlace(client, settings);
+  await assertCardChannel({ client, conventions, channelId });
   const { text, blocks } = await drawCard({ client, settings, record });
   const res = await client.chat.postMessage({
-    channel: settings.channel,
+    channel: channelId,
     text,
     blocks,
     link_names: false,
@@ -261,7 +317,7 @@ export async function postCard({ client, conventions, record }) {
     unfurl_media: false,
     metadata: metadata(record),
   });
-  return { channelId: settings.channel, ts: /** @type {string} */ (res.ts), record };
+  return { channelId, ts: /** @type {string} */ (res.ts), record };
 }
 
 /**
@@ -293,6 +349,18 @@ const button = (action_id, text, record, style) => ({
   ...(style && { style }),
 });
 
+/** A long text in as many pieces as it takes, cut between lines. @param {string} text @returns {string[]} */
+function inBlocks(text) {
+  /** @type {string[]} */
+  const parts = [];
+  for (const line of text.split('\n')) {
+    const last = parts.at(-1);
+    if (last !== undefined && last.length + line.length < MAX_BLOCK_CHARS) parts[parts.length - 1] = `${last}\n${line}`;
+    else parts.push(line.slice(0, MAX_BLOCK_CHARS));
+  }
+  return parts.filter((p) => p.trim());
+}
+
 /** @param {string[]} items */
 const list = (items) => items.join(', ').replace(/, ([^,]*)$/, ' and $1');
 
@@ -321,8 +389,11 @@ export async function firstNames(client, ids) {
 
 /** Why this card can't be approved as it is, or ''. @param {Onboarding} r @param {OnboardingSettings} settings */
 export function notReady(r, settings) {
-  const problems = Object.values(fieldProblems(r, settings));
-  return problems.length ? problems[0] : '';
+  const [problem] = Object.values(fieldProblems(r, settings));
+  if (problem || r.just) return problem || '';
+  if (!r.welcome.trim()) return 'The welcome message is missing. Tap Edit and save, and I’ll write it.';
+  const gaps = gapsIn(r.welcome);
+  return gaps.length ? `The welcome message isn’t complete yet: ${list(gaps)}.` : '';
 }
 
 /** @param {Pick<Onboarding, 'just'>} r */
@@ -333,6 +404,10 @@ export const dismissLabel = ({ just }) => (just ? 'Not needed' : 'Not a new clie
 /** @param {Onboarding} r */
 function origin(r) {
   if (r.started_by) return `Started by <@${r.started_by}>`;
+  if (!r.paid_at && r.link_at) {
+    const link = r.title ? `The payment link “${escapeMrkdwn(r.title)}”` : 'A payment link';
+    return `${link} was created on Contra, ${day(r.link_at)}. It isn’t paid yet`;
+  }
   const what = r.title ? `“${escapeMrkdwn(r.title)}”` : 'A payment';
   const who = r.payer ? ` by ${escapeMrkdwn(r.payer)}` : '';
   return `${what} was paid on Contra${who}, ${day(r.paid_at)}`;
@@ -359,7 +434,7 @@ function stepLines(r) {
     steps.dashboard === 'by_hand'
       ? ':hourglass_flowing_sand: Dashboard: to be made by hand. The daily sync starts once it exists'
       : mark(steps.dashboard, 'Dashboard'),
-    mark(steps.welcome, 'Welcome message drafted in the team channel'),
+    mark(steps.welcome === 'sent', 'Welcome message in the client channel'),
   ];
 }
 
@@ -401,6 +476,7 @@ export async function drawCard({ client, settings, record: r }) {
     const reused = kinds.filter((kind) => r[`found_${kind}`]).map((kind) => `#${names[kind]}`);
     const warnings = [
       r.note && escapeMrkdwn(r.note),
+      r.guessed && 'I took the name from the link’s title, so check it.',
       reused.length &&
         `${list(reused)} already ${reused.length > 1 ? 'exist' : 'exists'}. I’d use ${reused.length > 1 ? 'them' : 'it'}, so check ${reused.length > 1 ? 'they belong' : 'it belongs'} to this client.`,
       // A shared channel lives in the workspace that made it, and Slack only shows it to its members.
@@ -408,7 +484,7 @@ export async function drawCard({ client, settings, record: r }) {
         !r.found_client &&
         'I can’t see a client channel for them. If you already share one, add me to it first, or I’d make a second.',
       !r.designers.length && 'No designers picked yet.',
-      !r.just && !r.email && 'No contact email, so nobody from the client would be invited.',
+      !r.just && !r.email && 'No contact email, so nobody from the client would be invited. Reply with it to add it.',
       r.just &&
         r.email &&
         `I’d only make channels, so ${escapeMrkdwn(r.email)} isn’t invited. Reply “full setup” if they should be.`,
@@ -418,9 +494,9 @@ export async function drawCard({ client, settings, record: r }) {
       ? 'This is a test run. Approving shows what I would do, but creates nothing and invites nobody.'
       : r.just
         ? `Approving ${reused.length === kinds.length ? 'adds the team to' : 'makes'} ${list(kinds.map((kind) => `#${names[kind]}`))}${reused.length === kinds.length ? '' : ' and adds the team'}. Nobody from the client is invited.`
-        : r.email
-          ? `Approving creates the channels and sends a Slack Connect invite to *${escapeMrkdwn(r.email)}*.`
-          : 'Approving creates the channels.';
+        : `Approving makes the channels, adds the team, posts the welcome message above and ${r.email ? `sends a Slack Connect invite to *${escapeMrkdwn(r.email)}*` : 'invites nobody from the client'}. Nothing happens before that.`;
+    // In a direct message there is nobody else to call over.
+    const tags = settings.cardsTo ? '' : `${settings.approvers.map((a) => `<@${a}>`).join(' ')} `;
     return {
       text: r.just ? `Channels to make for ${name}` : `New client to set up: ${name}`,
       blocks: [
@@ -444,15 +520,23 @@ export async function drawCard({ client, settings, record: r }) {
           ].map(([label, value]) => ({ type: 'mrkdwn', text: `*${label}*\n${value}` })),
         },
         ...(warnings.length ? [small(warnings.map((w) => `:warning: ${w}`).join('\n'))] : []),
-        section(
-          `${settings.approvers.map((a) => `<@${a}>`).join(' ')} ${blocked ? 'This needs a few details first.' : effect}`,
-        ),
+        ...(r.welcome
+          ? [
+              { type: 'divider' },
+              small(`The welcome message, as the client gets it in #${names.client}:`),
+              ...inBlocks(r.welcome).map(section),
+              { type: 'divider' },
+            ]
+          : []),
+        section(`${tags}${blocked ? 'This needs a few details first.' : effect}`),
         actions(
           ...(blocked ? [] : [button('onboarding_approve', approveLabel(r), r, 'primary')]),
           button('onboarding_edit', 'Edit', r),
           button('onboarding_dismiss', dismissLabel(r), r),
         ),
-        small('To add or change something, reply in this thread or tap Edit.'),
+        small(
+          `Want something different${r.welcome ? ', in the welcome message too' : ''}? Reply in this thread or tap Edit.`,
+        ),
       ],
     };
   }
@@ -475,9 +559,9 @@ export async function drawCard({ client, settings, record: r }) {
       ? ['Invited the team']
       : [
           'Invited the team to both',
+          `Posted the welcome message in #${names.client}`,
           r.email ? `Sent a Slack Connect invite to ${escapeMrkdwn(r.email)}` : 'Invited nobody from the client',
           `${settings.createDashboard ? 'Made' : 'Asked for'} the dashboard “${r.key}”`,
-          'Drafted the welcome message, which is in this thread',
         ];
     return {
       text: `Test run for ${name}`,

@@ -22,7 +22,7 @@ try {
     const reading = await readContra(session, { ownDomains: settings.ownDomains, since, latest: 3 });
     console.log(`${describeConnection({ account, reading, since })}\n`);
     for (const s of reading.sources) {
-      console.log(`${s.tool}: ${s.error || `${s.rows} entries read, ${s.payments} are client payments`}`);
+      console.log(`${s.tool}: ${s.error || `${s.rows} entries read, ${s.used} of them count`}`);
       if (s.unreadable.length) console.log(`  not understood: ${[...new Set(s.unreadable)].join('; ')}`);
     }
     const missing = [...READ_TOOLS].filter((n) => !reading.tools.some((t) => t.name === n));

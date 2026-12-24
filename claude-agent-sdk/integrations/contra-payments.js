@@ -1,9 +1,11 @@
 /**
- * Turning Contra's wallet log into "who paid, for what, when".
+ * Turning Contra's payment links into "who is this for", and its wallet log into "who paid, for what, when".
+ *
+ * A link (`list_payment_links`) has a title and the day it was made, and nothing about the client: no name, no email.
  *
  * The log (`list_contractor_transactions`) has every payment that came in, with what it was for but not who paid.
  * Who paid is looked up in the list it came from: the payment link's buyers (the only one with emails), the project,
- * or the invoice. Checked on 2026-12-24 against all 261 entries in the account.
+ * or the invoice. Checked on 2026-12-24 against all 261 entries and 33 links in the account.
  *
  * A kind or status that isn't listed here is reported, never guessed at.
  */
@@ -16,9 +18,17 @@ const NOT_INCOME = /Payout|WorkspaceTransfer|Reward|BillPayment|Dispute|Refund|F
 const PAID = new Set(['SUCCEEDED', 'PAID', 'COMPLETED']);
 const NOT_PAID = /PENDING|PROCESSING|FAILED|CANCEL|REFUND|REJECT|REVERS|SCHEDULED|INITIATED|DECLINED|DISPUTED/;
 
+const WORK_WORDS =
+  'brand|branding|rebrand|web|website|site|app|product|design|designs|landing|pages?|sprint|retainer|deposit|milestone|invoice|payment|additional|extra|external|wire|follow|phase|month|monthly|project|engagement|development|dev|support|seo|aeo|motion|video|logo|audit|diagnostic|webflow|framer|deck';
 /** Words for the work itself. A title that starts with one of these doesn't start with the client's name. */
-const WORK =
-  /\b(?:brand|branding|rebrand|web|website|site|app|product|design|designs|landing|pages?|sprint|retainer|deposit|milestone|invoice|payment|additional|extra|external|wire|follow|phase|month|monthly|project|engagement|development|dev|support|seo|aeo|motion|video|logo|audit|diagnostic|webflow|framer|deck)\b/i;
+const WORK = new RegExp(`\\b(?:${WORK_WORDS})\\b`, 'i');
+/** Where a client's name ends at the latest, in a title without a colon or a slash. The apps are where work is for. */
+const NOT_A_NAME = new RegExp(
+  `^(?:${WORK_WORDS}|milestones|campaign|remaining|balance|advance|upfront|first|second|third|half|full|new|custom|linkedin|instagram|twitter|youtube)$`,
+  'i',
+);
+/** Longer than this, the start of a title is a sentence and not a name. */
+const MAX_NAME_WORDS = 3;
 
 /**
  * @typedef {Object} Payment
@@ -30,17 +40,25 @@ const WORK =
  * @property {string} website
  * @property {string} title - What it was for.
  * @property {string[]} earlier - What else the same person paid for before this, newest first.
+ * @property {string} link - The payment link it came through (its slug), or ''.
  *
  * Where to look up who paid.
  * @typedef {{ projectId?: string, linkSlug?: string, invoiceNumber?: string }} Lookup
  *
  * @typedef {{ payment: Payment, lookup: Lookup } | { skipped: string } | { unreadable: string }} Reading
+ *
+ * @typedef {Object} PaymentLink
+ * @property {string} slug
+ * @property {number} createdAt - Epoch ms.
+ * @property {string} title
+ * @property {string} company - From the title, or ''.
+ * @property {boolean} guessed - The title doesn't mark where the name ends, so `company` may be wrong.
  */
 
 /** @param {any} v */
 const words = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 
-/** The rows in an answer: `transactions`, `invoices` or `projects`. @param {any} answer @returns {any[]} */
+/** The rows in an answer: `transactions`, `invoices`, `projects` or `paymentLinks`. @param {any} answer @returns {any[]} */
 export function rowsIn(answer) {
   const list = Object.values(answer || {}).find(Array.isArray) || [];
   return list.filter((/** @type {any} */ r) => r && typeof r === 'object');
@@ -57,6 +75,38 @@ export const timeOf = (row) => Date.parse(row?.transactionTime) || 0;
 export function companyIn(title) {
   const name = words(title.match(/^([^:/]+?)\s*(?::\s|\s\/\s)/)?.[1]);
   return name && name.split(' ').length <= 4 && !/[%()#,+]/.test(name) && !WORK.test(name) ? name : '';
+}
+
+/**
+ * The words a title starts with, up to the first one that is about the work: "Acme landing page" → "Acme". Only a
+ * guess, for a person to check.
+ * @param {string} title
+ * @returns {string}
+ */
+function nameAtStart(title) {
+  const start = title
+    .split(/:\s|\s[/–—-]\s|[,(+]/)[0]
+    .split(' ')
+    .filter(Boolean);
+  const end = start.findIndex((w) => /\d/.test(w) || NOT_A_NAME.test(w));
+  const name = end < 0 ? start : start.slice(0, end);
+  return name.length <= MAX_NAME_WORDS ? name.join(' ') : '';
+}
+
+/**
+ * One payment link. It counts from the day it was made, published or not.
+ * @param {any} row
+ * @returns {{ link: PaymentLink } | { skipped: string } | { unreadable: string }}
+ */
+export function readLink(row) {
+  if (row?.archivedAt) return { skipped: 'archived' };
+  const slug = words(row?.slug);
+  const createdAt = Date.parse(row?.createdAt) || 0;
+  if (!slug || !createdAt) return { unreadable: `a payment link without ${slug ? 'a date' : 'an address'}` };
+  const title = words(row.title).slice(0, 120);
+  const named = companyIn(title);
+  const company = named || nameAtStart(title);
+  return { link: { slug, createdAt, title, company: company.slice(0, 80), guessed: Boolean(company && !named) } };
 }
 
 /**
@@ -96,6 +146,7 @@ export function readPayment(row) {
       website: '',
       title: title.slice(0, 120),
       earlier: [],
+      link: words(row.paymentLink?.slug),
     },
     lookup: {
       projectId: words(row.paidProject?.paidProjectId) || undefined,

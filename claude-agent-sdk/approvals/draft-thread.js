@@ -2,7 +2,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { writeDailyFromLine } from '../agent/daily-draft.js';
 import { updateTitle } from '../agent/draft-dates.js';
-import { exactText, readReply, reviseForNews, warningsFor, withoutTags } from '../agent/draft-edit.js';
+import { exactText, readReply, reviseForNews, warningsFor } from '../agent/draft-edit.js';
 import { dateNote } from '../agent/draft-rules.js';
 import { loadConventions } from '../config/index.js';
 import { zonedParts } from '../schedules/client-updates.js';
@@ -35,6 +35,7 @@ import {
   MAX_TEXT_CHARS,
   sendSettings,
 } from './draft-record.js';
+import { withoutTags } from './draft-richtext.js';
 import { CHANGED_MEANWHILE, catchUpOnHandReplies, handDraftToEdit, saveHandEdit, tooLong } from './hand-sent.js';
 
 /**

@@ -337,7 +337,7 @@ describe('onboarding config', () => {
     validateConventions({ ...validData(), onboarding: { ...onboarding, ...over } });
 
   it('accepts a full block, and none at all', () => {
-    assert.doesNotThrow(check({ check_minutes: 10, welcome_sender: 'U0LEADLEAD' }));
+    assert.doesNotThrow(check({ check_minutes: 10, welcome_sender: 'U0LEADLEAD', cards_to: 'U0LEADLEAD' }));
     assert.doesNotThrow(() => validateConventions(validData()));
   });
 
@@ -348,6 +348,8 @@ describe('onboarding config', () => {
     assert.throws(check({ payments_since: 'today' }), /onboarding.payments_since/);
     assert.throws(check({ check_minutes: 1 }), /onboarding.check_minutes/);
     assert.throws(check({ dashboard_owner: 'Monesh' }), /onboarding.dashboard_owner/);
+    assert.throws(check({ cards_to: 'Daksh' }), /onboarding.cards_to/);
+    assert.throws(check({ cards_to: 'U0OTHERONE' }), /onboarding.cards_to/, 'they could not approve it');
     assert.throws(check({ dry_run: 'no' }), /onboarding.dry_run/);
     assert.throws(check({ dry_run: true }), /needs silence_alerts.test_channel/);
   });
@@ -359,5 +361,8 @@ describe('onboarding config', () => {
     assert.strictEqual(settings({ channel: 'C0SALESTEAM' }).channel, 'C0TESTCHAN');
     assert.strictEqual(settings({ channel: 'C0SALESTEAM', dry_run: false }).channel, 'C0SALESTEAM');
     assert.strictEqual(settings(undefined).enabled, false);
+    // In a test run the cards stay where everyone can see them.
+    assert.strictEqual(settings({ cards_to: 'U0LEADLEAD' }).cardsTo, '');
+    assert.strictEqual(settings({ cards_to: 'U0LEADLEAD', dry_run: false }).cardsTo, 'U0LEADLEAD');
   });
 });

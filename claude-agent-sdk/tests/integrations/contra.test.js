@@ -2,7 +2,14 @@ import assert from 'node:assert';
 import { describe, it, mock } from 'node:test';
 
 import { contraAccount, READ_TOOLS, readContra, sessionOf } from '../../integrations/contra.js';
-import { buyerIn, companyIn, earlierWork, invoicedTo, readPayment } from '../../integrations/contra-payments.js';
+import {
+  buyerIn,
+  companyIn,
+  earlierWork,
+  invoicedTo,
+  readLink,
+  readPayment,
+} from '../../integrations/contra-payments.js';
 
 const PAID_AT = '2027-01-05T10:00:00.000Z';
 /** An entry of Contra's wallet log, as it really looks. @param {string} kind @param {any} [over] */
@@ -138,6 +145,40 @@ describe('reading one entry', () => {
     }
   });
 
+  it('reads a payment link: who it is for, and whether that is a guess', () => {
+    const one = (/** @type {any} */ over) => /** @type {any} */ (readLink({ slug: 's1', createdAt: PAID_AT, ...over }));
+    for (const [title, company, guessed] of [
+      ['Zeta: Brand Sprint', 'Zeta', false],
+      ['Zeta / 2nd month', 'Zeta', false],
+      ['Zeta milestone 2', 'Zeta', true],
+      ['Zeta 50%', 'Zeta', true],
+      ['Zeta Landing Page Development', 'Zeta', true],
+      ['Zeta.com', 'Zeta.com', true],
+      ['Brand Sprint (deposit link)', '', false],
+      ['Website Design + Dev', '', false],
+      ['LinkedIn Campaign', '', false],
+      ['', '', false],
+    ]) {
+      const got = one({ title }).link;
+      assert.deepStrictEqual([got.company, got.guessed], [company, guessed], String(title));
+    }
+    assert.deepStrictEqual(one({ title: 'Zeta: Sprint', amount: 4242 }).link, {
+      slug: 's1',
+      createdAt: Date.parse(PAID_AT),
+      title: 'Zeta: Sprint',
+      company: 'Zeta',
+      guessed: false,
+    });
+    assert.ok(one({ archivedAt: PAID_AT }).skipped);
+    assert.match(one({ slug: '' }).unreadable, /without an address/);
+    assert.match(one({ createdAt: null }).unreadable, /without a date/);
+  });
+
+  it('keeps which link a payment came through', () => {
+    assert.strictEqual(read(entry('PaymentLinkPayment', link('Zeta: Sprint'))).payment.link, 's1');
+    assert.strictEqual(read(entry('PaidProjectPayment')).payment.link, '');
+  });
+
   it('finds the buyer by name, and never mixes up two buyers of one link', () => {
     const rows = [customer('Jo', 'Jo@Zeta.example'), customer('Al', 'al@other.example')];
     assert.deepStrictEqual(buyerIn(rows, 'jo doe'), { name: 'Jo Doe', email: 'jo@zeta.example' });
@@ -190,8 +231,10 @@ describe('reading the account', () => {
     entry('StandaloneInvoicePayment', { id: 'c', description: 'Sprint: Invoice #26-001' }),
     entry('Payout', { id: 'd' }),
   ];
+  const madeLink = { slug: 's1', title: 'Zeta: Sprint', createdAt: PAID_AT, archivedAt: null };
   const answers = {
     list_contractor_transactions: () => ({ ok: true, balance: {}, pageCount: 1, transactions: log }),
+    list_payment_links: () => ({ pageCount: 1, paymentLinks: [madeLink] }),
     list_payment_link_transactions: ({ slug }) => ({
       transactions: slug === 's1' ? [customer('Jo', 'jo@zeta.example')] : [],
     }),
@@ -206,7 +249,7 @@ describe('reading the account', () => {
   };
 
   it('puts each payment together with who paid', async () => {
-    const { payments, sources } = await readContra(sessionOf(fakeClient(ALL_TOOLS, answers)));
+    const { payments, links, sources } = await readContra(sessionOf(fakeClient(ALL_TOOLS, answers)));
     assert.deepStrictEqual(
       payments.map((p) => [p.payer, p.email]),
       [
@@ -216,8 +259,37 @@ describe('reading the account', () => {
       ],
     );
     assert.deepStrictEqual(sources, [
-      { tool: 'list_contractor_transactions', rows: 4, payments: 3, unreadable: [], error: '' },
+      { tool: 'list_contractor_transactions', rows: 4, used: 3, unreadable: [], error: '' },
+      { tool: 'list_payment_links', rows: 1, used: 1, unreadable: [], error: '' },
     ]);
+    assert.deepStrictEqual(
+      links.map((l) => [l.slug, l.company]),
+      [['s1', 'Zeta']],
+    );
+  });
+
+  it('leaves out archived links, and minds only recent ones it can’t read', async () => {
+    const client = fakeClient(ALL_TOOLS, {
+      ...answers,
+      list_payment_links: () => ({
+        pageCount: 1,
+        paymentLinks: [
+          madeLink,
+          { ...madeLink, slug: 's2', archivedAt: PAID_AT },
+          { ...madeLink, slug: '' },
+          { ...madeLink, slug: '', createdAt: '2026-06-01T00:00:00.000Z' },
+        ],
+      }),
+    });
+    const { links, sources } = await readContra(sessionOf(client), { since: Date.parse('2027-01-01') });
+    assert.deepStrictEqual(
+      links.map((l) => l.slug),
+      ['s1'],
+    );
+    assert.deepStrictEqual(sources[1].unreadable, ['a payment link without an address']);
+    const asked = client.callTool.mock.calls.map((/** @type {any} */ c) => c.arguments[0]);
+    const { pageSize } = asked.find((/** @type {any} */ a) => a.name === 'list_payment_links').arguments;
+    assert.ok(pageSize <= 50, 'Contra refuses more');
   });
 
   it('doesn’t take one of us for the client', async () => {

@@ -5,6 +5,7 @@ import { loadConventions } from '../../config/index.js';
 import { canBotPostInChannel } from '../../config/resolver.js';
 import { sessionStore } from '../../thread-context/index.js';
 import { buildFeedbackBlocks } from '../views/feedback-builder.js';
+import { answersCardReplies } from './card-replies.js';
 
 /**
  * True for messages the bot should process: plain messages AND file shares
@@ -139,7 +140,18 @@ export async function handleMessage({ client, context, event, logger, say, saySt
   const isThreadReply = !!event.thread_ts;
 
   if (isDm) {
-    // DMs are always handled
+    // DMs are always handled, except a reply under a new client's card: that changes the card (`card-replies.js`).
+    const conventions = loadConventions();
+    const at = { client, conventions, channelId: event.channel, threadTs: event.thread_ts || '' };
+    const isOnCard = async () => {
+      try {
+        return await answersCardReplies({ ...at, botUserId: context.botUserId });
+      } catch (e) {
+        logger.error(`Could not tell whether a DM is about a new client's card: ${e}`);
+        return false;
+      }
+    };
+    if (isThreadReply && (await isOnCard())) return;
   } else if (isThreadReply) {
     // Channel thread replies are handled only if the bot is already engaged:
     // it talked here before, or a card of its own is waiting for approval.
