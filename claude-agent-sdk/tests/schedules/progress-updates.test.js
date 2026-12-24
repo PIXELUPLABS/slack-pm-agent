@@ -8,8 +8,10 @@ import {
   runProgressUpdates,
   runUpdateReminders,
   updateSettings,
+  weekOrPeriod,
 } from '../../schedules/progress-updates.js';
 import { resetSilenceAlertMemory, runSilenceCheck } from '../../schedules/silence-alert.js';
+import { isLastCheck } from '../fixtures/draft-model.js';
 import {
   BOT,
   CLIENT_CHANNEL,
@@ -28,8 +30,10 @@ import {
 const quiet = { info() {}, error() {} };
 const ON = { enabled: true };
 const FILES = 'https://drive.example/logo';
+const PROOF = 'Fahad (PIXELUP), standup: ticked';
 const LOGO = {
   work: 'Logo',
+  proof: PROOF,
   who: 'pixelup',
   state: 'done',
   text: 'Final files exported',
@@ -38,10 +42,15 @@ const LOGO = {
 const ANSWER = {
   items: [
     LOGO,
-    { work: 'Homepage', who: 'pixelup', state: 'done', text: 'Hero finished' },
-    { work: 'Pricing page', who: 'pixelup', state: 'next', text: 'Pricing page once the hero is approved.' },
+    { work: 'Homepage', proof: PROOF, who: 'pixelup', state: 'done', text: 'Hero finished' },
+    {
+      work: 'Pricing page',
+      proof: PROOF,
+      who: 'pixelup',
+      state: 'next',
+      text: 'Pricing page once the hero is approved.',
+    },
   ],
-  top_priority: 'Homepage design',
 };
 const FRIDAY_UPDATE = said(DESIGNER, '2026-12-18 18:00', `UPDATE: brand guide shared, logo next. <${FILES}|Files>`);
 
@@ -56,14 +65,15 @@ const model = (during = () => {}) =>
     if (options.systemPrompt.includes('Say which of them are')) {
       const listed = [...prompt.matchAll(/Message (\d+):\n(.*)/g)];
       answer = { updates: listed.filter((m) => m[2].includes('UPDATE')).map((m) => Number(m[1])) };
-    } else during();
+    } else if (isLastCheck(options)) answer = { fixes: [] };
+    else during();
     yield { type: 'assistant', message: { content: [{ type: 'text', text: JSON.stringify(answer) }] } };
   });
 /** The prompt the draft was written from. @param {ReturnType<typeof model>} query */
 const draftPrompt = (query) =>
   query.mock.calls
     .map((c) => c.arguments[0])
-    .filter((a) => !a.options.systemPrompt.includes('Say which of them are'))
+    .filter(({ options }) => !options.systemPrompt.includes('Say which of them are') && !isLastCheck(options))
     .at(-1)?.prompt || '';
 
 /** @param {ReturnType<typeof fakeSlack>} slack @param {string} when @param {Record<string, any>} [over] */
@@ -159,6 +169,42 @@ describe('what an update covers', () => {
   });
 });
 
+describe("Friday's look back", () => {
+  /** @param {string} now @param {string} from */
+  const covers = (now, from) => {
+    const period = { sinceMs: ist(from), label: 'Tuesday', last: null };
+    const { sinceMs, label, week } = weekOrPeriod({ nowMs: ist(now), period, timezone: 'Asia/Kolkata' });
+    return [sinceMs, label, week];
+  };
+
+  it('reads from Monday on, also when an update went out on Tuesday', () => {
+    assert.deepStrictEqual(covers('2026-12-25 21:00', '2026-12-22 21:40'), [ist('2026-12-21 00:00'), 'Monday', true]);
+  });
+
+  it('reads from the last update when that is older, and any other day stays as it is', () => {
+    assert.deepStrictEqual(covers('2026-12-25 21:00', '2026-12-18 21:40'), [ist('2026-12-18 21:40'), 'Tuesday', true]);
+    assert.deepStrictEqual(covers('2026-12-25 21:00', '2026-12-21 01:00')[0], ist('2026-12-21 01:00'), 'sent late');
+    assert.deepStrictEqual(covers('2026-12-22 21:00', '2026-12-21 21:40'), [ist('2026-12-21 21:40'), 'Tuesday', false]);
+  });
+
+  it('is told as the week', async () => {
+    const slack = fakeSlack({
+      [CLIENT_CHANNEL]: [said(DESIGNER, '2026-12-22 21:30', `UPDATE: logo sent. <${FILES}|Files>`)],
+      [INTERNAL]: [
+        said(DESIGNER, '2026-12-20 11:00', 'weekend note'),
+        said(DESIGNER, '2026-12-21 11:00', 'hero is finished'),
+      ],
+    });
+    const query = model();
+    const { drafts } = await draftAt(slack, '2026-12-25 21:00', { query });
+    assert.match(drafts[0].draft, /^\*Acme update \| Fri, Dec 25\*\n\n\*Done this week\*\n/);
+    assert.match(drafts[0].draft, /^\*First next week\*$/m);
+    assert.ok(draftPrompt(query).includes('hero is finished') && !draftPrompt(query).includes('weekend note'));
+    assert.strictEqual(drafts[0].since, 'Monday');
+    assert.ok(drafts[0].sources.every((s) => s.endsWith(`← ${PROOF}`)));
+  });
+});
+
 describe('posting the drafts', () => {
   it('posts two messages in the internal channel: the note to the designer, then the draft alone', async () => {
     const slack = fakeSlack({ [CLIENT_CHANNEL]: [FRIDAY_UPDATE] });
@@ -173,7 +219,7 @@ describe('posting the drafts', () => {
     );
     assert.ok(
       draft.text.startsWith(
-        `*Acme update, Tue Dec 22*\n\n*Done since Friday*\n• *Logo:* <${FILES}|Final files> exported\n`,
+        `*Acme update | Tue, Dec 22*\n\n*Done since Friday*\n• *Logo:* <${FILES}|Final files> exported :white_check_mark:\n`,
       ),
     );
     assert.ok(draft.text.endsWith('*Need from you:* Nothing right now'));
@@ -274,7 +320,7 @@ describe('posting the drafts', () => {
       const finding = options.systemPrompt.includes('Say which of them are');
       const answer = finding
         ? { updates: [1] }
-        : { items: [{ work: 'x', who: 'client', state: 'next', text: 'Pay the invoice' }] };
+        : { items: [LOGO, { work: 'x', proof: PROOF, who: 'client', state: 'next', text: 'Pay the invoice' }] };
       yield { type: 'assistant', message: { content: [{ type: 'text', text: JSON.stringify(answer) }] } };
     });
     await draftAt(slack, '2026-12-22 21:00', { query });
@@ -319,7 +365,7 @@ describe('replaying a past day', () => {
       getView: /** @type {any} */ (getView),
     });
     assert.strictEqual(result.drafts.length, 1);
-    assert.match(result.drafts[0].draft, /^\*Acme update, Tue Dec 22\*/);
+    assert.match(result.drafts[0].draft, /^\*Acme update \| Tue, Dec 22\*/);
     for (const later of ['late reply', 'sent after midnight', 'evening note', 'next day work']) {
       assert.ok(!draftPrompt(query).includes(later), later);
     }
@@ -445,13 +491,13 @@ describe('living with the silence alert', () => {
     const answer = {
       items: [
         LOGO,
-        { work: 'Site', who: 'pixelup', state: 'next', text: "We'll share the site before Dec 25" },
-        { work: 'Blog', who: 'pixelup', state: 'next', text: "We'll share the blog on Dec 29" },
+        { work: 'Site', proof: PROOF, who: 'pixelup', state: 'next', text: "We'll share the site before Dec 25" },
+        { work: 'Blog', proof: PROOF, who: 'pixelup', state: 'next', text: "We'll share the blog on Dec 29" },
       ],
-      top_priority: 'The site',
     };
     const query = mock.fn(async function* (/** @type {any} */ { options }) {
-      const text = JSON.stringify(options.systemPrompt.includes('Say which of them are') ? { updates: [1] } : answer);
+      const finding = options.systemPrompt.includes('Say which of them are');
+      const text = JSON.stringify(finding ? { updates: [1] } : isLastCheck(options) ? { fixes: [] } : answer);
       yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
     });
     const slack = fakeSlack({
@@ -471,15 +517,21 @@ describe('living with the silence alert', () => {
     );
   });
 
-  it('says the draft needs input when nothing was finished', async () => {
+  it('asks for one line instead when the sources show no work, once a day', async () => {
     const query = mock.fn(async function* (/** @type {any} */ { options }) {
       const text = options.systemPrompt.includes('Say which of them are') ? '{"updates":[1]}' : '{"items":[]}';
       yield { type: 'assistant', message: { content: [{ type: 'text', text }] } };
     });
     const slack = fakeSlack({ [CLIENT_CHANNEL]: [FRIDAY_UPDATE] });
     await draftAt(slack, '2026-12-22 21:00', { query });
-    assert.match(posts(slack)[0].text, /It needs your input first: fill in \[add what was finished\]/);
-    assert.match(posts(slack)[1].text, /\*Done since Friday\*\n• \[add what was finished\]/);
+    const [question, ...rest] = posts(slack);
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(
+      question.text,
+      `<@${DESIGNER}> I found nothing for Acme today. What did you work on? One line is enough.`,
+    );
+    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft to approve');
+    assert.match((await draftAt(slack, '2026-12-22 21:10', { query })).skipped[0].reason, /already got the draft/);
   });
 
   it('never reads its own drafts as something the team said, whichever feature posted them', async () => {

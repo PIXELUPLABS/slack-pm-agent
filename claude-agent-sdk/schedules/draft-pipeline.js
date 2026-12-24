@@ -332,6 +332,38 @@ export async function findOwnPosts({ client, channelId, oldestTs, eventType, mat
   throw new Error(`too many messages in ${channelId} to tell what was already posted`);
 }
 
+/**
+ * The last daily updates this client was sent, oldest first, two at most. Read from the drafts, which know what became
+ * of them.
+ * @param {{ client: WebClient, channelId: string, key: string, sinceMs: number, untilMs?: number }} args - `channelId`: where the drafts are.
+ * @returns {Promise<Array<{ ms: number, text: string, date: string }>>} `date`: the working day each one belongs to.
+ */
+export async function sentDailies({ client, channelId, key, sinceMs, untilMs = Number.POSITIVE_INFINITY }) {
+  const sent = await findOwnPosts({
+    client,
+    channelId,
+    oldestTs: (sinceMs / 1000).toFixed(6),
+    eventType: DAILY_EVENT,
+    match: (payload) =>
+      payload.client === key &&
+      payload.status === 'sent' &&
+      Number(payload.sent_ts) > 0 &&
+      Number(payload.sent_ts) * 1000 <= untilMs,
+  });
+  const last = sent.sort((a, b) => Number(a.payload.sent_ts) - Number(b.payload.sent_ts)).slice(-2);
+  /** @type {Array<{ ms: number, text: string, date: string }>} */
+  const found = [];
+  for (const { payload } of last) {
+    const { sent_ts: ts, sent_channel: channel } = payload;
+    const res = await client.conversations.history({ channel, oldest: ts, latest: ts, inclusive: true, limit: 1 });
+    found.push({ ms: Number(ts) * 1000, text: res.messages?.[0]?.text || '', date: String(payload.date || '') });
+  }
+  return found;
+}
+
+/** The two newest of a client's updates, whichever way they were sent, oldest first. @param {Array<{ ms: number, text: string }>} updates */
+export const lastTwo = (updates) => [...updates].sort((a, b) => a.ms - b.ms).slice(-2);
+
 // ---- Posting ----------------------------------------------------------------------------------------
 
 /**

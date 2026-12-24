@@ -8,7 +8,7 @@ import { silenceSettings } from '../schedules/draft-pipeline.js';
 /**
  * Run the daily client updates by hand, before trusting the schedule.
  *
- * By default it reads, drafts and prints: nothing is sent.
+ * By default it reads, drafts and prints, with the source of every line: nothing is sent.
  *
  *   node scripts/daily-updates.js                               # today's drafts, for every client that is on
  *   node scripts/daily-updates.js --only pvx                    # just these clients
@@ -74,6 +74,7 @@ const { drafts, skipped, failed } = await runDailyUpdates({
 for (const d of drafts) {
   console.log(`=== ${d.name}, since ${d.since}${d.sent ? ' (posted)' : ''}`);
   console.log(`${d.lead}\n${d.draft && `\n${d.draft}\n`}`);
+  if (d.sources.length) console.log(`Sources:\n${d.sources.map((s) => `  - ${s}`).join('\n')}\n`);
 }
 if (skipped.length) {
   console.log('Skipped:');

@@ -3,8 +3,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { parseModelJson } from '../schedules/dashboard-sync.js';
 
 /**
- * What a client update drafted by the bot may say, whichever feature drafts it: the silence alert
- * (`agent/silence-draft.js`) and the Tuesday/Friday update (`agent/update-draft.js`).
+ * What a client update drafted by the bot may say and how it sounds, whichever feature drafts it: the short update
+ * of a weekday or a silence alert (`agent/daily-draft.js`) and the Tuesday/Friday update (`agent/update-draft.js`).
  *
  * A lead designer copies these drafts straight into a client channel, so the checks here are about what a
  * client must never read. The model is told the rules; code enforces the ones code can judge: links not
@@ -26,12 +26,71 @@ export const NEVER_MENTION = [
   '- internal tools, internal channels, or that this is a draft',
 ];
 
-/** How every client draft sounds. It goes after the agency voice, and wins where the two differ. */
+/** How a call recap sounds. It goes after the agency voice, and wins where the two differ. */
 export const NEUTRAL_TONE = [
   'Tone: neutral and factual. Say what happened and what comes next, and let the work speak for itself. No praise for',
   'the work, no excitement, no selling ("great", "exciting", "really well", "happy to share"), no thanks, no apologies,',
   'no filler, no exclamation marks, no emoji.',
 ];
+
+/**
+ * How every client update sounds: the daily ones, Tuesday's and Friday's, and the silence drafts. After reading one,
+ * the client should feel that the team is working, the project is moving, and they know what comes next.
+ */
+export const PROGRESS_STORY = [
+  'Tell it as progress:',
+  '- Start from the strongest real progress in the sources.',
+  '- Show movement, from where to where: "moved from wireframe to design", "now at 5 of 6 pages", never "working on".',
+  "- Say why it matters to the client's launch or goal for at least one thing, when the sources say so.",
+  '- When their feedback shaped the work, say so: "You asked for a clearer offer, so the hero now has six proof points."',
+  '- A decision we made or an option we ruled out is progress too, when the sources say why.',
+  '- Never repeat the wording or the main point of the earlier updates you are given.',
+  '- Never say that work is paused, blocked or waiting on them. What we need from them has its own place.',
+  '- Something they praised or approved, or a real piece of work we finished, may be named as a win. When there is none,',
+  '  say nothing about it.',
+  'Tone: calm, warm and confident. No hype ("great", "exciting", "amazing", "thrilled"), no "just checking in", no',
+  '"sorry for the delay", no "unfortunately", no thanks, no "good point", no filler, no dashes between words, no',
+  'exclamation marks, no emoji: code adds the icons.',
+  'Keep it true: never call unfinished work done, and never write "on track". When a date the client knows has moved, say',
+  'so in one line, with the new date and what is still moving. Without a new date, write [confirm date].',
+];
+
+/** Phrases that spoil an update, as the model and the designer are told about them. @type {Array<[RegExp, string]>} */
+const OFF_TONE = [
+  [/\bjust checking in\b/i, 'it says "just checking in"'],
+  [/\b(?:sorry|apolog(?:y|ies|i[sz]e))\b/i, 'it apologises'],
+  [/\bunfortunately\b/i, 'it says "unfortunately"'],
+  [/\b(?:paused|on hold|blocked|stalled)\b/i, 'it says that work has stopped'],
+  [/\bon track\b/i, 'it says "on track", which nothing here can prove'],
+  [/\b(?:excit(?:ed|ing)|amazing|awesome|thrilled|fantastic|incredible|stunning)\b/i, 'it sounds like hype ("$&")'],
+];
+
+/** What in a client update does not sound like us. @param {string} text @returns {string[]} */
+export const offTone = (text) =>
+  OFF_TONE.flatMap(([pattern, problem]) => {
+    const [found] = text.match(pattern) || [];
+    return found ? [problem.replace('$&', () => found)] : [];
+  });
+
+/**
+ * Where a piece of work stands, at the end of its line. Code adds these: whatever the model writes loses its emoji.
+ */
+export const ICONS = {
+  done: ':white_check_mark:',
+  inReview: ':eyes:',
+  inProgress: ':hourglass_flowing_sand:',
+  next: ':soon:',
+};
+
+/** A line with its icon at the end, where the period was. @param {string} line @param {string} icon */
+export const withIcon = (line, icon) => `${line.replace(/\.$/, '')} ${icon}`;
+
+/** The bold name a line starts with. Slack turns "*Ultra.cc:*" into a broken link, so such a name stays plain. @param {string} name */
+export const label = (name) => (/\.[a-z]{2,}$/i.test(name) ? `${name}:` : `*${name}:*`);
+
+/** What the lead designer is asked when the sources show no work at all. @param {string} clientName */
+export const askForWork = (clientName) =>
+  `I found nothing for ${clientName} today. What did you work on? One line is enough.`;
 
 // ---- Client names ---------------------------------------------------------------------------------
 
@@ -184,9 +243,11 @@ export function linksIn(text) {
 
 const MONEY =
   /[$€£₹]\s?\d|\b\d[\d,.]*\s?(?:k|m)?\s?(?:usd|inr|eur|gbp|dollars?|rupees?|euros?|pounds?|lakhs?)\b|\b(?:usd|inr|eur|gbp|rs\.?)\s?\d|\binvoices?\b|\bretainers?\b/i;
+/** "Pricing" in a list of pages: "Company and Pricing", "Pricing, Blog and Contact". */
+const PRICING_IN_A_LIST = /(?<=(?:,|\b(?:and|or|like|as))\s)Pricing\b|\bPricing(?=(?:,| and) [A-Z])/g;
 /** A pricing page is work, not a price. */
 const PAYMENTS =
-  /\b(?:pay(?:s|ing|ments?)?|paid|unpaid|budgets?|contracts?|refunds?|discounts?)\b|\bpric(?:e|es|ing|ed)\b(?!\s+(?:page|section|table|screen|cards?|layout|component))/i;
+  /\b(?:pay(?:s|ing|ments?)?|paid|unpaid|budgets?|contracts?|refunds?|discounts?)\b|\bpric(?:e|es|ing|ed)\b(?!\s+(?:page|section|table|screen|cards?|layout|component|switch|toggle|slider|comparison))/i;
 const RECORDING_TOOLS = /\bfireflies\b|\btl[;:.]?dv\b/i;
 /** They read it, so it talks to them. */
 const ABOUT_THEM = /\bthe client(?:['’]s)?\b/i;
@@ -299,10 +360,12 @@ export function forbiddenIn(text, otherNames) {
  * @returns {string[]}
  */
 export function privateIn(text) {
-  const prose = text.replace(URL_PATTERN, ' ');
+  // A link that reads "Pricing" is a page.
+  const prose = text.replace(/\|Pricing(?=>)/gi, '|').replace(URL_PATTERN, ' ');
   /** @type {string[]} */
   const problems = [];
-  if (PAYMENTS.test(prose)) problems.push('it mentions payments, prices or contracts');
+  if (PAYMENTS.test(prose.replace(PRICING_IN_A_LIST, 'page')))
+    problems.push('it mentions payments, prices or contracts');
   if (RECORDING_TOOLS.test(prose)) problems.push('it mentions the recording tool');
   return problems;
 }
@@ -367,8 +430,9 @@ export async function askForJson({ prompt, systemPrompt, effort = 'medium', quer
 
 /**
  * Ask for a draft, check it, and give the model one chance to fix what the check found.
- * @param {{ prompt: string, systemPrompt: string, check: (answer: any) => { text: string, problems: string[] }, effort?: 'medium' | 'high', query?: typeof query }} args
- * @returns {Promise<{ text: string, problems: string[] }>} `text` is empty when no draft passed; `problems` says why.
+ * @template {{ text: string, problems: string[] }} Draft
+ * @param {{ prompt: string, systemPrompt: string, check: (answer: any) => Draft, effort?: 'medium' | 'high', query?: typeof query }} args
+ * @returns {Promise<Draft | { text: string, problems: string[] }>} `text` is empty when no draft passed; `problems` says why.
  */
 export async function draftWithRetry({ prompt, systemPrompt, check, effort, query: queryFn = query }) {
   /** @type {string[]} */

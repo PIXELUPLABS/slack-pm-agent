@@ -412,6 +412,13 @@
         "lead_designer": "U0760QB4EGZ",
         "active": true,
         "email_domains": ["shadeform.ai"]
+      },
+      "abundant": {
+        "name": "Abundant",
+        "client_channel": "C0CPM6DTLQN",
+        "internal_channel": "C0CQVF6CWU9",
+        "lead_designer": "U0AFB7QV8S0",
+        "active": false
       }
     }
   },

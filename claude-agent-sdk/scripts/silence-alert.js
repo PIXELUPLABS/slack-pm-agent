@@ -8,7 +8,7 @@ import { alertConventions, runSilenceCheck, silenceCoverage } from '../schedules
 /**
  * Run the 24-hour silence check by hand, before trusting the schedule.
  *
- * By default it reads, drafts and prints: nothing is sent.
+ * By default it reads, drafts and prints, with the source of every line: nothing is sent.
  *
  *   node scripts/silence-alert.js --coverage        # which listed channels is the bot missing from? (free: no history, no model)
  *   node scripts/silence-alert.js                   # check every client and print the alerts and drafts
@@ -76,9 +76,10 @@ if (!process.env.ANTHROPIC_API_KEY) {
 const result = await runSilenceCheck({ client, conventions, deliver: send, only });
 
 for (const a of result.alerts) {
-  console.log(`=== ${a.name}: silent for ${a.hours} counted hours${a.sent ? ' (posted)' : ''}`);
+  console.log(`=== ${a.name}: nothing from us for ${a.hours} counted hours${a.sent ? ' (posted)' : ''}`);
   console.log(`${a.alert}\n`);
-  console.log(`${a.draft || `(no draft: ${a.problems.join(', and ')})`}\n`);
+  console.log(`${a.draft || `(no draft: ${a.problems.join(', and ') || 'the sources show no work'})`}\n`);
+  if (a.sources.length) console.log(`Sources:\n${a.sources.map((s) => `  - ${s}`).join('\n')}\n`);
 }
 if (result.skipped.length) {
   console.log('Not alerted:');

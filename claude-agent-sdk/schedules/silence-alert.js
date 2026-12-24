@@ -1,9 +1,12 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { inputNeeded } from '../agent/draft-rules.js';
-import { writeDraft } from '../agent/silence-draft.js';
+import { writeDaily } from '../agent/daily-draft.js';
+import { updateTitle } from '../agent/draft-dates.js';
+import { askForWork, inputNeeded } from '../agent/draft-rules.js';
 import { fetchChannelHistory, fetchThreadReplies } from '../agent/tools/slack-read.js';
+import { findProgressUpdates } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
-import { openDrafts, remindWaitingDraft } from '../approvals/draft-thread.js';
+import { isLive, sendSettings } from '../approvals/draft-record.js';
+import { openDrafts, postDraft, remindWaitingDraft } from '../approvals/draft-thread.js';
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { categoryRequiresResponse, classifyClientMessage } from '../listeners/events/client-message-classifier.js';
@@ -15,9 +18,11 @@ import {
   assertPostTarget,
   collectSources,
   createPeople,
+  DAILY_EVENT,
   DAY_MS,
   findOwnPosts,
   HISTORY_LIMIT,
+  lastTwo,
   listChannels,
   plainNames,
   postToTeam,
@@ -25,22 +30,25 @@ import {
   readerFor,
   realMessagesSince,
   SILENCE_EVENT,
+  sentDailies,
   silenceSettings,
   whoAmI,
 } from './draft-pipeline.js';
-import { isUpdateDay, updateSettings } from './progress-updates.js';
+import { isUpdateDay, nextUpdateDay, shortDate, teamMessagesSince, updateSettings } from './progress-updates.js';
 
 /**
- * 24-hour silence alert. When an active client's channel has had no real message from either side for
- * `silence_hours`, the bot drafts the client update and posts it in that project's internal channel. The
+ * 24-hour silence alert. When PIXELUP has written nothing in an active client's channel for `silence_hours`,
+ * whoever spoke last, the bot drafts the client update and posts it in that project's internal channel. The
  * lead designer copies it, edits it if needed, and sends it. The bot never sends it.
  *
  * Every hour inside the working window, for each client in `silence_alerts.clients`:
- * find the last real message → count the hours since (weekends and `pause_dates` do not count) → check
+ * find our last message → count the hours since (weekends and `pause_dates` do not count) → check
  * whether this silence was already alerted → read the sources → write and check the draft → look at the
- * channel once more → post two messages.
+ * channel once more → post two messages. The draft is the short update of `agent/daily-draft.js`.
  *
  * Rules:
+ *  - When the sources show no work at all there is no draft: the lead designer is asked for one line, and the
+ *    answer becomes a short update to approve (`approvals/draft-thread.js`).
  *  - NOTHING is ever posted in a client channel. Everything goes through `postToTeam` in
  *    `schedules/draft-pipeline.js`, which only posts in the listed internal channels and the test channel,
  *    and in a dry run in the test channel alone.
@@ -113,14 +121,15 @@ export function dueCheck(parts, settings, lastKey) {
 // ---- Reading the client channel -------------------------------------------------------------------
 
 /**
- * The newest message a person wrote in this channel, thread replies included.
+ * The newest real message in this channel and the newest one from PIXELUP, thread replies included. What the bot
+ * sent there counts as ours. When we have never written there, `ours` is the first message: they wait since then.
  *
  * `conversations.history` only lists top-level messages, so a thread that is still going looks silent.
  * Each parent's `latest_reply` says which threads could hold something newer, and only those are opened.
  * @param {{ client: WebClient, channelId: string, nowMs: number, people: People }} args
- * @returns {Promise<any | null>}
+ * @returns {Promise<{ latest: any, ours: any } | null>} Null when nobody wrote there.
  */
-export async function findLastRealMessage({ client, channelId, nowMs, people }) {
+export async function findLastMessages({ client, channelId, nowMs, people }) {
   const { messages } = await fetchChannelHistory(client, channelId, {
     limit: HISTORY_LIMIT,
     sinceDate: new Date(nowMs - THREAD_SCAN_DAYS * DAY_MS).toISOString(),
@@ -128,28 +137,34 @@ export async function findLastRealMessage({ client, channelId, nowMs, people }) 
     untilDate: new Date(nowMs + 60_000).toISOString(),
   });
   /** @type {any | null} */
-  let last = null;
+  let latest = null;
+  /** @type {any | null} */
+  let first = null;
+  /** @type {any | null} */
+  let ours = null;
+  const isOlder = (/** @type {string} */ ts) => ours && Number(ts) <= Number(ours.ts);
+  const look = async (/** @type {any} */ m) => {
+    if (!(await people.isReal(m))) return;
+    if (!latest || Number(m.ts) > Number(latest.ts)) latest = m;
+    if (!first || Number(m.ts) < Number(first.ts)) first = m;
+    if ((await people.sideOf(m)) === 'team') ours = m;
+  };
   for (const m of [...messages].sort((a, b) => Number(b.ts) - Number(a.ts))) {
-    if (await people.isReal(m)) {
-      last = m;
-      break;
-    }
+    if (isOlder(m.ts)) break;
+    await look(m);
   }
   const threads = messages
     .filter((m) => Number(m.latest_reply || 0) > 0)
     .sort((a, b) => Number(b.latest_reply) - Number(a.latest_reply));
   for (const parent of threads) {
-    if (last && Number(parent.latest_reply) <= Number(last.ts)) break;
+    if (isOlder(parent.latest_reply)) break;
     const replies = await fetchThreadReplies(client, channelId, parent.ts);
     for (const reply of replies.reverse()) {
-      if (last && Number(reply.ts) <= Number(last.ts)) break;
-      if (await people.isReal(reply)) {
-        last = reply;
-        break;
-      }
+      if (isOlder(reply.ts)) break;
+      await look(reply);
     }
   }
-  return last;
+  return latest && { latest, ours: ours || first };
 }
 
 /**
@@ -189,7 +204,8 @@ export function resetSilenceAlertMemory() {
 
 /**
  * When this silence was last alerted, in ms, or null. Read from the alerts themselves: any alert for this
- * client newer than the last real message belongs to the silence that is still going.
+ * client newer than our last message belongs to the silence that is still going. The question to the designer
+ * is one too.
  * @param {{ client: WebClient, postChannel: string, clientChannel: string, sinceTs: string }} args
  * @returns {Promise<number | null>}
  */
@@ -200,8 +216,8 @@ async function findLastAlert({ client, postChannel, clientChannel, sinceTs }) {
     client,
     channelId: postChannel,
     oldestTs: sinceTs,
-    eventType: SILENCE_EVENT,
-    match: (payload) => payload.kind === 'alert' && payload.client_channel === clientChannel,
+    eventType: [SILENCE_EVENT, DAILY_EVENT],
+    match: (payload) => ['alert', 'silence'].includes(payload.kind) && payload.client_channel === clientChannel,
   });
   for (const a of alerts) if (Number(a.ts) > Number(sinceTs)) latest = Math.max(latest, Number(a.ts) * 1000);
   return latest || null;
@@ -249,11 +265,12 @@ export function alertConventions(conventions) {
  * @typedef {Object} SilenceAlert
  * @property {string} key
  * @property {string} name
- * @property {number} hours - Counted hours of silence.
+ * @property {number} hours - Counted hours since our last message.
  * @property {boolean} waiting - The client spoke last and is owed an answer.
  * @property {string} alert - The first message.
  * @property {string} draft - The second message, or '' when no draft passed the checks.
  * @property {string[]} problems - Why there is no draft.
+ * @property {string[]} sources - Each line of the draft with where it comes from.
  * @property {string} channel - Where it goes.
  * @property {boolean} sent
  */
@@ -314,13 +331,14 @@ export async function runSilenceCheck({
 
       const nowMs = now();
       const today = zonedParts(new Date(nowMs), settings.timezone);
-      const last = await findLastRealMessage({ client, channelId: cfg.client_channel, nowMs, people });
-      const lastMs = last ? Number(last.ts) * 1000 : 0;
-      if (!last || nowMs - lastMs > settings.activeDays * DAY_MS) {
+      const last = await findLastMessages({ client, channelId: cfg.client_channel, nowMs, people });
+      const latestMs = last ? Number(last.latest.ts) * 1000 : 0;
+      if (!last || nowMs - latestMs > settings.activeDays * DAY_MS) {
         skip(`no real message in the last ${settings.activeDays} days`);
         continue;
       }
-      const silentMs = countedMs(lastMs, nowMs, settings);
+      // The client writing does not stop the clock: they should hear from us every working day.
+      const silentMs = countedMs(Number(last.ours.ts) * 1000, nowMs, settings);
       const hours = Math.floor(silentMs / HOUR_MS);
       if (silentMs <= thresholdMs) {
         skip(`silent for ${hours} counted hours`);
@@ -338,7 +356,7 @@ export async function runSilenceCheck({
       const target = { client, conventions, settings, channelId: postChannel };
       // Checked again for each post; here so a channel we may not post in never costs a draft.
       await assertPostTarget(target);
-      const state = { client, postChannel, clientChannel: cfg.client_channel, sinceTs: last.ts };
+      const state = { client, postChannel, clientChannel: cfg.client_channel, sinceTs: last.ours.ts };
       const lastAlertMs = await findLastAlert(state);
       if (lastAlertMs && countedMs(lastAlertMs, nowMs, settings) < thresholdMs) {
         skip(`silent for ${hours} counted hours, already alerted`);
@@ -363,7 +381,7 @@ export async function runSilenceCheck({
         client,
         channelId: cfg.client_channel,
         // Further back than the draft reads: this is also where the client's first name comes from.
-        sinceMs: lastMs - settings.activeDays * DAY_MS,
+        sinceMs: latestMs - settings.activeDays * DAY_MS,
         people,
       });
       const waitingOn = await findWaitingMessage({ recent, people, classify, logger });
@@ -371,7 +389,26 @@ export async function runSilenceCheck({
       for (let i = recent.length - 1; i >= 0 && !contactId; i--) {
         if ((await people.sideOf(recent[i])) === 'client') contactId = recent[i].user;
       }
-      const firstName = (contactId && (await people.get(contactId)).first) || '[add name]';
+      const firstName = (contactId && (await people.get(contactId)).first) || '';
+
+      // What the client already knows: the updates the team wrote, and the ones sent from here.
+      const read = { reader, channelId: cfg.client_channel, people };
+      const byHand = await findProgressUpdates({
+        messages: await teamMessagesSince({ ...read, sinceMs: lookbackMs }),
+        query: queryFn,
+      }).catch((e) => {
+        // Not worth losing the alert over: the draft then covers the whole period.
+        logger.error(`Silence alert: could not tell which messages to ${key} were updates: ${e.message}`);
+        return [];
+      });
+      const draftsIn = isLive(key, { settings: silenceSettings(given), sends: sendSettings(given) })
+        ? cfg.internal_channel
+        : settings.testChannel;
+      const before = lastTwo([
+        ...byHand.map((m) => ({ ms: Number(m.ts) * 1000, text: m.text })),
+        ...(await sentDailies({ client, channelId: draftsIn, key, sinceMs: lookbackMs, untilMs: nowMs })),
+      ]);
+      const lastUpdate = before.at(-1);
 
       standup ??= readDailyUpdates({ reader, settings, sinceMs: lookbackMs }).catch((e) => {
         logger.error(`Silence alert: drafting without daily updates: ${e.message}`);
@@ -385,26 +422,37 @@ export async function runSilenceCheck({
         settings,
         channels,
         people,
-        sinceMs: lookbackMs,
+        sinceMs: lastUpdate ? lastUpdate.ms + 1000 : lookbackMs,
         standup: await standup,
         callNotes,
         getView,
         logger,
       });
-      const draft = await writeDraft({
-        sources: {
-          ...sources,
-          clientName: cfg.name,
-          firstName,
-          today: `${today.weekday} ${today.dateKey}`,
-          waitingOn: waitingOn ? await people.named(waitingOn.text || '(a file, with no text)') : '',
-        },
-        voice: conventions.agency.voice,
-        otherNames,
-        nameOf: people.nameOf,
-        dates: { known: knownDates, today: today.dateKey },
-        query: queryFn,
-      });
+      const hasSources = Boolean(
+        waitingOn || sources.clientChannel || sources.internalChannel || sources.dailyUpdates || sources.calls,
+      );
+      const draft = hasSources
+        ? await writeDaily({
+            sources: {
+              ...sources,
+              clientName: cfg.name,
+              today: `${today.weekday} ${today.dateKey}`,
+              since: lastUpdate
+                ? shortDate(lastUpdate.ms, settings.timezone)
+                : `${settings.draftLookbackDays} days ago`,
+              lastUpdates: await Promise.all(before.map((u) => people.named(u.text))),
+              waitingOn: waitingOn ? await people.named(waitingOn.text || '(a file, with no text)') : '',
+            },
+            title: updateTitle(cfg.name, today.dateKey),
+            nextUpdate: nextUpdateDay(nowMs, conventions),
+            voice: conventions.agency.voice,
+            otherNames,
+            nameOf: people.nameOf,
+            dates: { known: knownDates, today: today.dateKey },
+            newsFrom: lastUpdate && zonedParts(new Date(lastUpdate.ms), settings.timezone).dateKey,
+            query: queryFn,
+          })
+        : { text: '', problems: [], empty: true, sources: [] };
 
       const alert = await alertText({
         client,
@@ -414,6 +462,7 @@ export async function runSilenceCheck({
         waitingName: waitingOn ? firstName : '',
         channelName: channels.get(cfg.client_channel)?.name || cfg.name,
         problems: draft.problems,
+        empty: draft.empty,
         missing: inputNeeded(draft.text),
         plain: plainNames(settings, postChannel),
         people,
@@ -426,6 +475,7 @@ export async function runSilenceCheck({
         alert,
         draft: draft.text,
         problems: draft.problems,
+        sources: draft.sources,
         channel: postChannel,
         sent: false,
       };
@@ -435,9 +485,9 @@ export async function runSilenceCheck({
       }
 
       // Drafting takes a while. Look again, in case someone replied or another copy of the bot got here first.
-      const latest = await findLastRealMessage({ client, channelId: cfg.client_channel, nowMs: now(), people });
-      if (latest && Number(latest.ts) > Number(last.ts)) {
-        skip('someone replied while the draft was being written');
+      const again = await findLastMessages({ client, channelId: cfg.client_channel, nowMs: now(), people });
+      if (again && Number(again.latest.ts) > Number(last.latest.ts)) {
+        skip('someone wrote while the draft was being written');
         continue;
       }
       if ((await findLastAlert(state)) !== lastAlertMs) {
@@ -446,8 +496,15 @@ export async function runSilenceCheck({
       }
 
       const eventType = SILENCE_EVENT;
-      const payload = { client: key, client_channel: cfg.client_channel, silent_since: last.ts };
-      await postToTeam({ ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } });
+      const payload = { client: key, client_channel: cfg.client_channel, silent_since: last.ours.ts };
+      if (draft.empty) {
+        // A question, not an alert with nothing under it: the designer's reply to it becomes the draft.
+        drafts ??= await openDrafts({ client, conventions, logger, now, query: queryFn });
+        const question = { feature: /** @type {const} */ ('daily'), key, date: today.dateKey, text: '', lead: alert };
+        await postDraft(drafts, { ...question, channelId: postChannel, extra: { ...payload, kind: 'silence' } });
+      } else {
+        await postToTeam({ ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } });
+      }
       postedHere.set(`${postChannel}:${cfg.client_channel}`, now());
       entry.sent = true;
       alerts.push(entry);
@@ -464,7 +521,7 @@ export async function runSilenceCheck({
 
 /**
  * The first message. In a dry run people and channels are plain text, so nobody is pinged.
- * @param {{ client: WebClient, cfg: SilenceClientConfig, hours: number, waitingOn: any | null, waitingName: string, channelName: string, problems: string[], missing: string, plain: boolean, people: People }} args - `missing`: what the designer has to fill in, in words.
+ * @param {{ client: WebClient, cfg: SilenceClientConfig, hours: number, waitingOn: any | null, waitingName: string, channelName: string, problems: string[], empty: boolean, missing: string, plain: boolean, people: People }} args - `missing`: what the designer has to fill in, in words.
  * @returns {Promise<string>}
  */
 async function alertText({
@@ -475,6 +532,7 @@ async function alertText({
   waitingName,
   channelName,
   problems,
+  empty,
   missing,
   plain,
   people,
@@ -489,15 +547,17 @@ async function alertText({
     } catch {
       // The alert still says who is waiting; the link is a shortcut.
     }
-    const name = waitingName.startsWith('[') ? 'the client' : escapeMrkdwn(waitingName);
+    const name = waitingName ? escapeMrkdwn(waitingName) : 'the client';
     waiting = `, and ${name} is waiting on us${link}`;
   }
-  const rest = problems.length
-    ? `I couldn't write a safe draft this time: ${escapeMrkdwn(problems.join(', and '))}. Please write this one yourself.`
-    : missing
-      ? `Draft update below. ${escapeMrkdwn(missing)} Then send it to the client.`
-      : 'Draft update below. Edit it if needed, then send it to the client.';
-  return `${who} ${where} has been silent for ${hours} hours${waiting}. ${rest}`;
+  const rest = empty
+    ? askForWork(cfg.name)
+    : problems.length
+      ? `I couldn't write a safe draft this time: ${escapeMrkdwn(problems.join(', and '))}. Please write this one yourself.`
+      : missing
+        ? `Draft update below. ${escapeMrkdwn(missing)} Then send it to the client.`
+        : 'Draft update below. Edit it if needed, then send it to the client.';
+  return `${who} we haven't written in ${where} for ${hours} hours${waiting}. ${rest}`;
 }
 
 /**

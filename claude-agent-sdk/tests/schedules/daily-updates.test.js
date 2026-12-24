@@ -1,7 +1,6 @@
 import assert from 'node:assert';
 import { beforeEach, describe, it } from 'node:test';
 
-import { layOutDaily } from '../../agent/daily-draft.js';
 import { approveDraft, handleReplies, openDrafts } from '../../approvals/draft-thread.js';
 import { resetCallRecapMemory } from '../../schedules/call-recaps.js';
 import { runDailyUpdates } from '../../schedules/daily-updates.js';
@@ -71,42 +70,17 @@ const posts = (slack) => slack.client.chat.postMessage.mock.calls.map((/** @type
 const asked = (query) =>
   query.mock.calls
     .map((/** @type {any} */ c) => c.arguments[0])
-    .find((/** @type {any} */ a) => a.options.systemPrompt.includes('at the end of a day'))?.prompt || '';
+    .find((/** @type {any} */ a) => a.options.systemPrompt.includes('You write the short update'))?.prompt || '';
 
 beforeEach(() => resetCallRecapMemory());
 
-describe('the words', () => {
-  const lines = {
-    moved: ['The logo is final.'],
-    next: ["Next, we're on the homepage."],
-    need: ['We need the copy from you.'],
-    workingOn: '',
-  };
+/** @param {string} date @param {...string} parts */
+const update = (date, ...parts) => [`*Acme update | ${date}*`, ...parts].join('\n\n');
+const NEXT = '*Next:* the homepage gets its new look.';
+const FULL = '*Next:* the full update on Friday.';
+const LOGO_DONE = `• <${LOGO_LINK}|Logo>: the final version is ready :white_check_mark:`;
 
-  it('is one short line for everything that moved, what is next and what we need, with no headings', () => {
-    assert.strictEqual(
-      layOutDaily({ ...lines, moved: ['The logo is final.', 'The icons are drawn.'] }, 'Friday'),
-      "Hey team, quick update:\n• The logo is final.\n• The icons are drawn.\n• Next, we're on the homepage.\n• We need the copy from you.",
-    );
-  });
-
-  it('says "Next" once', () => {
-    const next = ["Next, we're on the homepage.", "Next, we're adding icons.", "Next, we'll test it."];
-    assert.strictEqual(
-      layOutDaily({ ...lines, moved: ['Done.'], next, need: [] }, 'Friday'),
-      "Hey team, quick update:\n• Done.\n• Next, we're on the homepage.\n• We're also adding icons.\n• We'll also test it.",
-    );
-  });
-
-  it('says what we are still on when nothing moved, and when the next full update is', () => {
-    const none = { ...lines, moved: [], next: [], need: [] };
-    assert.strictEqual(
-      layOutDaily({ ...none, workingOn: 'the homepage.' }, 'Friday'),
-      "Hey team, quick one: we're still working on the homepage. Next full update is on Friday.",
-    );
-    assert.strictEqual(layOutDaily(none, 'Friday'), '');
-  });
-
+describe('the day of the next update', () => {
   it('knows the next full update day, skipping pause dates', () => {
     const day = (/** @type {string} */ when, over = {}) => nextUpdateDay(ist(when), conventionsWith(over));
     assert.strictEqual(day('2026-12-21 21:00'), 'Tuesday');
@@ -126,10 +100,7 @@ describe('who gets a draft', () => {
       draft.text,
       new RegExp(`^<@${DESIGNER}> here's today's update for <#${CLIENT_CHANNEL}>\\. Reply in this thread`),
     );
-    assert.strictEqual(
-      draft.metadata.event_payload.text,
-      `Hey team, quick update:\n• The <${LOGO_LINK}|logo> is final.\n• Next, we're on the homepage.`,
-    );
+    assert.strictEqual(draft.metadata.event_payload.text, update('Wed, Dec 23', LOGO_DONE, NEXT));
   });
 
   it('asks for a link when finished work has none, and holds the draft until then', async () => {
@@ -138,7 +109,10 @@ describe('who gets a draft', () => {
       query: draftModel({ write: written({ done: ['The icons are drawn.'] }) }),
     });
     const [draft] = posts(slack);
-    assert.strictEqual(draft.metadata.event_payload.text, 'Hey team, quick update:\n• The icons are drawn [add link].');
+    assert.strictEqual(
+      draft.metadata.event_payload.text,
+      update('Wed, Dec 23', '• The icons are drawn [add link] :white_check_mark:', FULL),
+    );
     assert.match(draft.text, /<#C0ACMECLNT>\. It still needs a link: reply with it, or tell me there isn't one\.$/);
     assert.ok(!JSON.stringify(draft.blocks).includes('Approve and send'));
   });
@@ -153,10 +127,13 @@ describe('who gets a draft', () => {
         TUESDAY,
       ],
     });
-    const item = { work: 'Icons', who: 'pixelup', state: 'done', text: 'The icons are drawn.' };
+    const [item] = written({ done: ['The icons are drawn.'] }).items;
     const query = draftModel({ write: { items: [{ ...item, links: [{ words: 'icons', url: icons }] }] } });
     const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
-    assert.strictEqual(drafts[0].draft, `Hey team, quick update:\n• The <${icons}|icons> are drawn.`);
+    assert.strictEqual(
+      drafts[0].draft,
+      update('Wed, Dec 23', `• The <${icons}|icons> are drawn :white_check_mark:`, FULL),
+    );
     const prompt = asked(query);
     assert.match(
       prompt,
@@ -256,7 +233,7 @@ describe('what it is written from', () => {
     assert.ok(!asked(query).includes('starting on the homepage'), 'covered by the one before');
     assert.match(
       asked(query),
-      /last update the client got[\s\S]*The <https:\/\/figma\.com\/design\/logo\|logo> is final/,
+      /last updates the client got[\s\S]*the landing page is in review[\s\S]*---[\s\S]*\|Logo>: the final version is ready/,
     );
   });
 
@@ -268,7 +245,7 @@ describe('what it is written from', () => {
     const root = slack.store[INTERNAL].at(-1);
     assert.strictEqual(
       root.text,
-      `<@${DESIGNER}> I found nothing for Acme today. Reply with one line and I'll draft it.`,
+      `<@${DESIGNER}> I found nothing for Acme today. What did you work on? One line is enough.`,
     );
     slack.clock.now = ist('2026-12-23 21:05');
     slack.store[INTERNAL].push(said(DESIGNER, '2026-12-23 21:05', 'icons are drawn', { thread_ts: root.ts }));
@@ -281,18 +258,21 @@ describe('what it is written from', () => {
     });
     await handleReplies(drafts, { channelId: INTERNAL, rootTs: root.ts });
     const draft = slack.store[INTERNAL].at(-1);
-    assert.strictEqual(draft.metadata.event_payload.text, 'Hey team, quick update:\n• The icons are drawn.');
+    assert.strictEqual(
+      draft.metadata.event_payload.text,
+      update('Wed, Dec 23', '• The icons are drawn :white_check_mark:', FULL),
+    );
     assert.strictEqual(draft.thread_ts, root.ts);
   });
 
   it('takes out what the last check calls internal', async () => {
     const slack = workspace();
     const query = draftModel({
-      write: written({ done: ['The logo is final.', 'The hero was redone after internal feedback.'] }),
+      write: written({ done: ['Logo: the final version is ready.', 'The hero was redone after internal feedback.'] }),
       review: { fixes: [{ line: 2, text: '' }] },
     });
     const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
-    assert.strictEqual(drafts[0].draft, `Hey team, quick update:\n• The <${LOGO_LINK}|logo> is final.`);
+    assert.strictEqual(drafts[0].draft, update('Wed, Dec 23', LOGO_DONE, FULL));
   });
 
   it('never posts a draft that keeps mentioning money, hours or another client', async () => {
@@ -343,7 +323,41 @@ describe('next to the silence alert and the main updates', () => {
     const after = posts(slack).slice(1);
     assert.strictEqual(after.length, 1);
     assert.strictEqual(after[0].thread_ts, root.ts);
-    assert.match(after[0].text, /nobody has written in .* for 71 hours, and this update is still waiting/);
+    assert.match(after[0].text, /we haven't written in .* for 71 hours, and this update is still waiting/);
+  });
+
+  it('asks for one line when it finds nothing, and one update a day is enough once that was answered', async () => {
+    const slack = workspace({ [CLIENT_CHANNEL]: [said(DESIGNER, '2026-12-21 12:00', 'UPDATE: hi')], [INTERNAL]: [] });
+    const open = () =>
+      openDrafts({
+        client: slack.client,
+        conventions: conventionsWith(),
+        logger: quiet,
+        now: () => slack.clock.now,
+        query: draftModel({ write: written({ done: ['The icons are drawn.'] }) }),
+      });
+    assert.strictEqual((await silenceAt(slack, '2026-12-23 13:00')).alerts[0].draft, '');
+    const root = slack.store[INTERNAL].at(-1);
+    assert.strictEqual(posts(slack).length, 1);
+    assert.match(
+      root.text,
+      /^<@U0DESIGNER> we haven't written in <#C0ACMECLNT> for 49 hours\. I found nothing for Acme/,
+    );
+    assert.match((await silenceAt(slack, '2026-12-23 14:00')).skipped[0].reason, /already alerted/);
+
+    // Still unanswered at 9 PM: the daily update has its own look.
+    const waiting = await draftAt(slack, '2026-12-23 21:00', { deliver: false });
+    assert.strictEqual(waiting.drafts.length, 1);
+
+    slack.store[INTERNAL].push(said(DESIGNER, '2026-12-23 15:00', 'icons are drawn', { thread_ts: root.ts }));
+    slack.clock.now = ist('2026-12-23 15:05');
+    await handleReplies(await open(), { channelId: INTERNAL, rootTs: root.ts });
+    const draft = slack.store[INTERNAL].at(-1);
+    assert.match(draft.metadata.event_payload.text, /The icons are drawn/);
+    const tap = { channelId: INTERNAL, rootTs: root.ts, messageTs: draft.ts, userId: DESIGNER };
+    await approveDraft(await open(), tap);
+    assert.strictEqual(slack.store[CLIENT_CHANNEL].at(-1).metadata.event_type, SENT_EVENT);
+    assert.match((await draftAt(slack, '2026-12-23 21:00')).skipped[0].reason, /already sent an update/);
   });
 
   it('leaves the evening of a daily update to the daily update', async () => {

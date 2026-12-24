@@ -4,6 +4,7 @@ import { beforeEach, describe, it, mock } from 'node:test';
 import { loadConventions, validateConventions } from '../../config/index.js';
 import {
   assertPostTarget,
+  createPeople,
   SILENCE_EVENT as EVENT_TYPE,
   postToTeam,
   silenceSettings,
@@ -12,10 +13,12 @@ import {
   alertConventions,
   countedMs,
   dueCheck,
+  findLastMessages,
   resetSilenceAlertMemory,
   runSilenceCheck,
   silenceCoverage,
 } from '../../schedules/silence-alert.js';
+import { draftModel, written } from '../fixtures/draft-model.js';
 import {
   BOT,
   CLIENT_CHANNEL,
@@ -29,23 +32,24 @@ import {
   ist,
   OTHER_BOT,
   said,
+  TEAM,
   TEST_CHANNEL,
 } from '../fixtures/fake-slack.js';
 
 const quiet = { info() {}, error() {} };
-/** @param {string} thing - What we are still on. @param {() => void} [during] - Runs while the model is "writing". */
-const modelSays = (thing, during = () => {}) =>
-  mock.fn(async function* () {
-    during();
-    yield {
-      type: 'assistant',
-      message: { content: [{ type: 'text', text: JSON.stringify({ items: [], working_on: thing }) }] },
-    };
+/** @param {string} lead - What moved. @param {(prompt: string) => void} [during] - Runs while the draft is being written. */
+const modelSays = (lead, during = () => {}) =>
+  draftModel({
+    write: (/** @type {string} */ prompt) => {
+      during(prompt);
+      return written({ lead, next: ['we share it on Friday'] });
+    },
   });
-/** The client spoke at some point, so the draft knows who to greet. */
 const HELLO = said(CONTACT, '2026-12-01 12:00', 'Hello!');
-const LOGO = 'the logo';
-const DRAFT = "Hey Noah, quick one: we're still on the logo. You'll see it on [add date]. Nothing needed from you.";
+const LOGO = 'The logo moved from sketches to a first version';
+const DRAFT = `*Acme update | Tue, Dec 22*\n\n${LOGO}.\n\n*Next:* we share it on [confirm date]`;
+/** Something to write from. */
+const NOTE = said(DESIGNER, '2026-12-21 14:00', 'First version of the logo is drawn');
 
 /** @param {ReturnType<typeof fakeSlack>} slack @param {string} when @param {Record<string, any>} [over] */
 function checkAt(slack, when, over = {}) {
@@ -125,6 +129,29 @@ describe('when to alert', () => {
     assert.strictEqual(posts(slack).length, 0);
   });
 
+  it('counts from our last message: the client writing does not stop the clock', async () => {
+    const slack = fakeSlack({
+      [CLIENT_CHANNEL]: [
+        said(DESIGNER, '2026-12-21 12:00', 'Sent the logo'),
+        said(CONTACT, '2026-12-22 18:00', 'Nice'),
+        said(CONTACT, '2026-12-23 12:30', 'Are you there?'),
+      ],
+    });
+    assert.strictEqual((await checkAt(slack, '2026-12-23 13:00')).alerts[0].hours, 49);
+  });
+
+  it('counts from the first message when we never wrote, and an approved update from the bot is ours', async () => {
+    const hello = said(CONTACT, '2026-12-21 12:00', 'Hello!');
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: [hello, said(CONTACT, '2026-12-22 18:00', 'Anyone?')] });
+    const people = createPeople({ client: slack.client, conventions: conventionsOf(), teamId: TEAM, botUserId: BOT });
+    const look = () =>
+      findLastMessages({ client: slack.client, channelId: CLIENT_CHANNEL, nowMs: ist('2026-12-23 13:00'), people });
+    assert.strictEqual((await look())?.ours.ts, hello.ts);
+    const sent = said(BOT, '2026-12-22 21:00', 'Acme update', { bot_id: 'B1' });
+    slack.store[CLIENT_CHANNEL].push(sent);
+    assert.strictEqual((await look())?.ours.ts, sent.ts);
+  });
+
   it('ignores joins, Slackbot and bots, but counts a teammate posting through an app', async () => {
     const noise = [
       said(CONTACT, '2026-12-23 09:00', 'joined', { subtype: 'channel_join' }),
@@ -156,7 +183,10 @@ describe('when to alert', () => {
 
 describe('once per silence', () => {
   const silentSince = () =>
-    fakeSlack({ [CLIENT_CHANNEL]: [HELLO, said(DESIGNER, '2026-12-21 12:00', 'Sent the logo')] });
+    fakeSlack({
+      [CLIENT_CHANNEL]: [HELLO, said(DESIGNER, '2026-12-21 12:00', 'Sent the logo')],
+      [INTERNAL]: [NOTE],
+    });
 
   it('a restart does not repeat an alert', async () => {
     const slack = silentSince();
@@ -184,10 +214,12 @@ describe('once per silence', () => {
     assert.strictEqual(posts(slack).length, 4);
   });
 
-  it('a new real message starts a new silence', async () => {
+  it('a new message from us starts a new silence, and one from the client does not', async () => {
     const slack = silentSince();
     await checkAt(slack, '2026-12-22 13:00');
-    slack.store[CLIENT_CHANNEL].push(said(CONTACT, '2026-12-22 14:00', 'Thanks'));
+    slack.store[CLIENT_CHANNEL].push(said(CONTACT, '2026-12-22 13:30', 'Thanks'));
+    assert.match((await checkAt(slack, '2026-12-22 14:00')).skipped[0].reason, /already alerted/);
+    slack.store[CLIENT_CHANNEL].push(said(DESIGNER, '2026-12-22 14:00', 'Any time'));
     assert.strictEqual((await checkAt(slack, '2026-12-23 13:00')).skipped[0].reason, 'silent for 23 counted hours');
     assert.strictEqual((await checkAt(slack, '2026-12-23 15:00')).alerts[0].hours, 25);
   });
@@ -204,14 +236,14 @@ describe('once per silence', () => {
     assert.strictEqual(posts(slack).length, 0);
   });
 
-  it('stays quiet when someone replies while the draft is being written', async () => {
+  it('stays quiet when someone writes while the draft is being written', async () => {
     const slack = silentSince();
     const query = modelSays(LOGO, () => {
       slack.store[CLIENT_CHANNEL].push(said(CONTACT, '2026-12-22 13:00', 'Any news?'));
     });
     const result = await checkAt(slack, '2026-12-22 13:00', { query });
     assert.deepStrictEqual(result.skipped, [
-      { key: 'acme', reason: 'someone replied while the draft was being written' },
+      { key: 'acme', reason: 'someone wrote while the draft was being written' },
     ]);
     assert.strictEqual(posts(slack).length, 0);
   });
@@ -221,13 +253,13 @@ describe('what is posted', () => {
   const history = [said(CONTACT, '2026-12-17 12:00', 'Welcome!'), said(DESIGNER, '2026-12-21 12:00', 'Sent the logo')];
 
   it('live: two messages in the internal channel, tagging the designer', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     await checkAt(slack, '2026-12-22 13:00');
     const [alert, draft] = posts(slack);
     assert.strictEqual(alert.channel, INTERNAL);
     assert.strictEqual(
       alert.text,
-      `<@${DESIGNER}> <#${CLIENT_CHANNEL}> has been silent for 25 hours. Draft update below. It needs your input first: fill in [add date]. Then send it to the client.`,
+      `<@${DESIGNER}> we haven't written in <#${CLIENT_CHANNEL}> for 25 hours. Draft update below. It needs your input first: fill in [confirm date]. [confirm date] is a date I only found in our internal channels. Then send it to the client.`,
     );
     assert.strictEqual(draft.channel, INTERNAL);
     assert.strictEqual(draft.text, DRAFT, 'the draft stands alone, ready to copy');
@@ -236,37 +268,37 @@ describe('what is posted', () => {
   });
 
   it('dry run: only the test channel, with names as plain text', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     const conventions = conventionsOf({ dry_run: undefined });
     await checkAt(slack, '2026-12-22 13:00', { conventions });
     assert.deepStrictEqual(
       posts(slack).map((/** @type {any} */ p) => p.channel),
       [TEST_CHANNEL, TEST_CHANNEL],
     );
-    assert.match(posts(slack)[0].text, /^@Fahad #acme-pixelup has been silent for 25 hours\./);
+    assert.match(posts(slack)[0].text, /^@Fahad we haven't written in #acme-pixelup for 25 hours\./);
     for (const p of posts(slack)) assert.ok(!/<[@!#]/.test(p.text), p.text);
   });
 
   it('stays in the test channel, for the test clients, while the updates and recaps are live', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     await checkAt(slack, '2026-12-22 13:00', { conventions: conventionsOf({ alert_dry_run: true }) });
     assert.deepStrictEqual(
       posts(slack).map((/** @type {any} */ p) => p.channel),
       [TEST_CHANNEL, TEST_CHANNEL],
     );
     resetSilenceAlertMemory();
-    const other = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const other = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     const conventions = conventionsOf({ alert_dry_run: true, test_clients: ['someone'] });
     assert.strictEqual((await checkAt(other, '2026-12-22 13:00', { conventions })).alerts.length, 0);
     assert.strictEqual(silenceSettings(conventions).dryRun, false, 'only the alerts are held back');
   });
 
   it('dry run with test_tags: still only the test channel, but people are tagged', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     await checkAt(slack, '2026-12-22 13:00', { conventions: conventionsOf({ dry_run: true, test_tags: true }) });
     const [alert, draft] = posts(slack);
     assert.ok(posts(slack).every((/** @type {any} */ p) => p.channel === TEST_CHANNEL));
-    assert.match(alert.text, /^<@U[A-Z0-9]+> <#C[A-Z0-9]+> has been silent for 25 hours\./);
+    assert.match(alert.text, /^<@U[A-Z0-9]+> we haven't written in <#C[A-Z0-9]+> for 25 hours\./);
     assert.ok(!/<[@!]/.test(draft.text), 'the draft never tags anyone');
   });
 
@@ -277,24 +309,18 @@ describe('what is posted', () => {
     const classify = async (/** @type {any} */ { text }) => (text.includes('?') ? 'REQUEST' : 'NO_RESPONSE_NEEDED');
     /** @type {string[]} */
     const prompts = [];
-    const query = async function* (/** @type {any} */ { prompt }) {
-      prompts.push(prompt);
-      yield {
-        type: 'assistant',
-        message: { content: [{ type: 'text', text: JSON.stringify({ items: [], working_on: LOGO }) }] },
-      };
-    };
+    const query = modelSays(LOGO, (prompt) => prompts.push(prompt));
     const result = await checkAt(slack, '2026-12-22 13:00', { classify, query });
     assert.strictEqual(result.alerts[0].waiting, true);
     assert.match(
       posts(slack)[0].text,
-      new RegExp(`silent for 24 hours, and Noah is waiting on us: <https://slack.example/p${question.ts}\\|`),
+      new RegExp(`for 25 hours, and Noah is waiting on us: <https://slack.example/p${question.ts}\\|`),
     );
     assert.match(prompts[0], /has not answered[\s\S]*Can you send the logo files\?/);
   });
 
   it('does not say the client is waiting when we spoke last', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     const classify = mock.fn(async () => 'QUESTION');
     const result = await checkAt(slack, '2026-12-22 13:00', { classify });
     assert.strictEqual(result.alerts[0].waiting, false);
@@ -302,10 +328,25 @@ describe('what is posted', () => {
   });
 
   it('still alerts when no draft passes the checks, and says why', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
-    await checkAt(slack, '2026-12-22 13:00', { query: modelSays('the $500 logo') });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
+    await checkAt(slack, '2026-12-22 13:00', { query: modelSays('The $500 logo is final') });
     assert.strictEqual(posts(slack).length, 1);
     assert.match(posts(slack)[0].text, /couldn't write a safe draft this time: it mentions money/);
+  });
+
+  it('still alerts, with a draft, when it cannot tell which earlier messages were updates', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
+    let asked = 0;
+    const query = draftModel({
+      write: written({ lead: LOGO, next: ['we share it on Friday'] }),
+      updates: () => {
+        asked++;
+        throw new Error('overloaded');
+      },
+    });
+    await checkAt(slack, '2026-12-22 13:00', { query });
+    assert.ok(asked > 0);
+    assert.strictEqual(posts(slack).length, 2);
   });
 
   it('gives the model this client only: standup lines are filtered, and its own old alerts left out', async () => {
@@ -322,27 +363,27 @@ describe('what is posted', () => {
     slack.channels.push({ id: 'C0ZENITH01', name: 'zenith-internal', is_member: true });
     /** @type {string[]} */
     const prompts = [];
-    const query = async function* (/** @type {any} */ { prompt }) {
-      prompts.push(prompt);
-      yield {
-        type: 'assistant',
-        message: { content: [{ type: 'text', text: JSON.stringify({ items: [], working_on: LOGO }) }] },
-      };
-    };
+    const query = modelSays(LOGO, (prompt) => prompts.push(prompt));
     await checkAt(slack, '2026-12-22 13:00', { query });
     assert.match(prompts[0], /Logo grid/);
     assert.match(prompts[0], /Logo is nearly there/);
     assert.ok(!/Zenith|Secret rebrand|an old draft/.test(prompts[0]), prompts[0]);
   });
 
-  it('leaves the name to fill in when no client has spoken lately', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: [said(DESIGNER, '2026-12-21 12:00', 'Sent the logo')] });
-    const query = modelSays(LOGO);
-    assert.match((await checkAt(slack, '2026-12-22 13:00', { query })).alerts[0].draft, /^Hey \[add name\],/);
+  it('asks the designer for one line when the sources show no work', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
+    await checkAt(slack, '2026-12-22 13:00', { query: draftModel({ write: written({}) }) });
+    const [question, ...rest] = posts(slack);
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(
+      question.text,
+      `<@${DESIGNER}> we haven't written in <#${CLIENT_CHANNEL}> for 25 hours. I found nothing for Acme today. What did you work on? One line is enough.`,
+    );
+    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft to approve');
   });
 
   it('sends nothing without deliver', async () => {
-    const slack = fakeSlack({ [CLIENT_CHANNEL]: history });
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     const result = await checkAt(slack, '2026-12-22 13:00', { deliver: false });
     assert.strictEqual(result.alerts[0].draft, DRAFT);
     assert.strictEqual(posts(slack).length, 0);
@@ -444,7 +485,7 @@ describe('setup', () => {
     ]);
   });
 
-  it('the shipped config is valid, keeps these alerts in test, and lists the ten clients', () => {
+  it('the shipped config is valid, keeps these alerts in test, and lists the clients', () => {
     const conventions = loadConventions({ path: './config/conventions.json', force: true });
     const settings = silenceSettings(conventions);
     assert.strictEqual(silenceSettings(alertConventions(conventions)).dryRun, true);
@@ -462,8 +503,11 @@ describe('setup', () => {
         ['Final', 'C0CJTL2GYGY', 'C0CL4CFDFDL', 'U0A5CBCQWSY'],
         ['Fuse', 'C0BK4EF712N', 'C0BKJHRFXPC', 'U0C4FAYV42J'],
         ['Shadeform', 'C0CMP0XU942', 'C0CN4GLQVPV', 'U0760QB4EGZ'],
+        ['Abundant', 'C0CPM6DTLQN', 'C0CQVF6CWU9', 'U0AFB7QV8S0'],
       ],
     );
+    // Its lead designer is not confirmed yet.
+    assert.strictEqual(settings.clients.abundant.active, false);
     loadConventions({ force: true });
   });
 

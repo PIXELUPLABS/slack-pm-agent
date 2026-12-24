@@ -1,8 +1,10 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { inputNeeded } from '../agent/draft-rules.js';
+import { updateTitle } from '../agent/draft-dates.js';
+import { askForWork, inputNeeded } from '../agent/draft-rules.js';
 import { fetchChannelHistory } from '../agent/tools/slack-read.js';
 import { findProgressUpdates, writeUpdate } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
+import { openDrafts, postDraft } from '../approvals/draft-thread.js';
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { callNotesFor } from './call-notes.js';
@@ -12,10 +14,12 @@ import {
   assertPostTarget,
   collectSources,
   createPeople,
+  DAILY_EVENT,
   DAY_MS,
   dayStart,
   findOwnPosts,
   HISTORY_LIMIT,
+  lastTwo,
   listChannels,
   NIGHT_MS,
   plainNames,
@@ -23,6 +27,7 @@ import {
   readDailyUpdates,
   readerFor,
   SENT_EVENT,
+  sentDailies,
   silenceSettings,
   UPDATE_EVENT,
   whoAmI,
@@ -41,7 +46,10 @@ import { startDueRuns } from './due-runs.js';
  *    posting. If that cannot be read, nothing is posted.
  *  - A client the team already updated today is skipped. Only new messages count, never a thread reply;
  *    the model then says which of them are progress updates.
- *  - The draft covers everything since the last update the client got, and says so when one was missed.
+ *  - The draft covers everything since the last update the client got, and says so when one was missed. Friday's looks
+ *    back over the whole week.
+ *  - When the sources show no work at all there is no draft: the lead designer is asked for one line instead, and the
+ *    answer becomes a short update to approve, like a daily one (`approvals/draft-thread.js`).
  */
 
 /** The reminder still goes out if the bot was down at `reminder_hour`, up to this many hours later. */
@@ -174,6 +182,20 @@ export function coveredPeriod({ nowMs, updates, settings, schedule }) {
   return { sinceMs, label: shortDate(sinceMs, timezone), last: last?.m || null };
 }
 
+/**
+ * What Friday's draft covers. It shows how far the week came, so it reads from Monday on, also when an update went out
+ * on Tuesday. When the last update is older than that, it reads from there, like any other day.
+ * @param {{ nowMs: number, period: ReturnType<typeof coveredPeriod>, timezone: string }} args
+ * @returns {{ sinceMs: number, label: string, week: boolean }} `week`: this is Friday's.
+ */
+export function weekOrPeriod({ nowMs, period, timezone }) {
+  const friday = zonedParts(new Date(nowMs), timezone).weekday === 'friday';
+  const monday = dayStart(nowMs, timezone) - 4 * DAY_MS;
+  // Sent in the night from Sunday to Monday still belongs to the week before.
+  if (!friday || period.sinceMs < monday + NIGHT_MS) return { ...period, week: friday };
+  return { sinceMs: monday, label: 'Monday', week: true };
+}
+
 // ---- Reading --------------------------------------------------------------------------------------
 
 /**
@@ -224,6 +246,7 @@ async function findUpdatePosts({ client, postChannel, clientChannel, dateKey, da
  * @property {string} draft - The second message, or '' when no draft passed the checks.
  * @property {string[]} problems - Why there is no draft.
  * @property {string} since - What the draft covers, as its heading says.
+ * @property {string[]} sources - Each line of the draft with where it comes from.
  * @property {number} lateEdits - Replaying a past day: messages read whose wording changed after it.
  * @property {boolean} sent
  */
@@ -273,6 +296,8 @@ export async function runProgressUpdates({
   let standup = null;
   /** @type {ReturnType<typeof callNotesFor> | null} */
   let callNotes = null;
+  /** @type {Awaited<ReturnType<typeof openDrafts>> | null} */
+  let waiting = null;
 
   /** @type {UpdateDraft[]} */
   const drafts = [];
@@ -301,7 +326,19 @@ export async function runProgressUpdates({
       const state = { client, postChannel, clientChannel: cfg.client_channel, dateKey: day.dateKey, dayStartMs };
       // Checked again for each post; here so a channel we may not post in never costs a draft.
       await assertPostTarget(target);
-      if (deliver && (await findUpdatePosts(state)).length) {
+      const alreadyPosted = async () =>
+        (await findUpdatePosts(state)).length > 0 ||
+        // The question that stands in for a draft when there was nothing to write from.
+        (
+          await findOwnPosts({
+            client,
+            channelId: postChannel,
+            oldestTs: (dayStartMs / 1000).toFixed(6),
+            eventType: DAILY_EVENT,
+            match: (payload) => payload.client === key && payload.date === day.dateKey && payload.kind !== 'silence',
+          })
+        ).length > 0;
+      if (deliver && (await alreadyPosted())) {
         skip('already got the draft for this day');
         continue;
       }
@@ -326,7 +363,14 @@ export async function runProgressUpdates({
         continue;
       }
 
-      const { sinceMs, label, last } = coveredPeriod({ nowMs, updates, settings, schedule });
+      const period = coveredPeriod({ nowMs, updates, settings, schedule });
+      const { last } = period;
+      const { sinceMs, label, week } = weekOrPeriod({ nowMs, period, timezone: settings.timezone });
+      const dailies = await sentDailies({ client, channelId: postChannel, key, sinceMs: lookbackMs, untilMs: nowMs });
+      const asSaid = (/** @type {any} */ m) => ({ ms: Number(m.ts) * 1000, text: m.text });
+      const before = lastTwo([...(updates || []).map(asSaid), ...dailies]);
+      // The last main update is what this one builds on, also when two daily ones came after it.
+      if (last && !before.some((u) => u.ms === Number(last.ts) * 1000)) before.unshift(asSaid(last));
       standup ??= readDailyUpdates({
         reader: readerFor(client, { untilMs: asOf }),
         settings,
@@ -349,8 +393,8 @@ export async function runProgressUpdates({
         settings,
         channels,
         people,
-        // The last update is given to the model on its own, so the messages start right after it.
-        sinceMs: last ? sinceMs + 1000 : sinceMs,
+        // The last updates are given to the model on their own, so the messages start right after them.
+        sinceMs: last && sinceMs === period.sinceMs ? sinceMs + 1000 : sinceMs,
         standup: await standup,
         callNotes,
         getView: asOf === undefined ? getView : null,
@@ -359,14 +403,16 @@ export async function runProgressUpdates({
       const draft = await writeUpdate({
         sources: {
           ...sources,
+          clientName: cfg.name,
           today: `${day.weekday} ${day.dateKey}`,
-          lastUpdate: await people.named(last?.text || ''),
+          lastUpdates: await Promise.all(before.map((u) => people.named(u.text))),
         },
-        headings: { clientName: cfg.name, date: shortDate(nowMs, settings.timezone), doneSince: label },
+        headings: { title: updateTitle(cfg.name, day.dateKey), since: label, week },
         voice: conventions.agency.voice,
         otherNames,
         nameOf: people.nameOf,
         dates: { known: knownDates, today: day.dateKey },
+        newsFrom: zonedParts(new Date(sinceMs), settings.timezone).dateKey,
         query: queryFn,
       });
 
@@ -377,11 +423,13 @@ export async function runProgressUpdates({
         people,
       });
       const missing = inputNeeded(draft.text);
-      const ready = draft.problems.length
-        ? `${who} ${weekday} update for ${where}: I couldn't write a safe draft this time: ${escapeMrkdwn(draft.problems.join(', and '))}. Please write this one yourself.`
-        : missing
-          ? `${who} ${weekday} update for ${where} is below. ${escapeMrkdwn(missing)} Then send it to the client.`
-          : `${who} ${weekday} update for ${where} is ready. Check it, edit it if needed, then send it to the client.`;
+      const ready = draft.empty
+        ? `${who} ${askForWork(cfg.name)}`
+        : draft.problems.length
+          ? `${who} ${weekday} update for ${where}: I couldn't write a safe draft this time: ${escapeMrkdwn(draft.problems.join(', and '))}. Please write this one yourself.`
+          : missing
+            ? `${who} ${weekday} update for ${where} is below. ${escapeMrkdwn(missing)} Then send it to the client.`
+            : `${who} ${weekday} update for ${where} is ready. Check it, edit it if needed, then send it to the client.`;
       /** @type {UpdateDraft} */
       const entry = {
         key,
@@ -390,6 +438,7 @@ export async function runProgressUpdates({
         draft: draft.text,
         problems: draft.problems,
         since: label,
+        sources: draft.sources,
         lateEdits: edited.size,
         sent: false,
       };
@@ -407,11 +456,19 @@ export async function runProgressUpdates({
         skip('PIXELUP sent an update while the draft was being written');
         continue;
       }
-      if ((await findUpdatePosts(state)).length) {
+      if (await alreadyPosted()) {
         skip('already got the draft for this day');
         continue;
       }
 
+      if (draft.empty) {
+        waiting ??= await openDrafts({ client, conventions, logger, now, query: queryFn });
+        const question = { feature: /** @type {const} */ ('daily'), key, date: day.dateKey, text: '', lead: ready };
+        await postDraft(waiting, { ...question, channelId: postChannel });
+        entry.sent = true;
+        drafts.push(entry);
+        continue;
+      }
       const eventType = UPDATE_EVENT;
       const payload = { client: key, client_channel: cfg.client_channel, date: day.dateKey };
       await postToTeam({ ...target, eventType, text: ready, payload: { ...payload, kind: 'ready' } });

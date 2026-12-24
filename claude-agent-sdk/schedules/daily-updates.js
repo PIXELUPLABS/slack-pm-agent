@@ -1,10 +1,13 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { writeDaily } from '../agent/daily-draft.js';
+import { updateTitle } from '../agent/draft-dates.js';
+import { askForWork } from '../agent/draft-rules.js';
 import { findProgressUpdates } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { isLive } from '../approvals/draft-record.js';
 import { openDrafts, postDraft, sweepDrafts } from '../approvals/draft-thread.js';
 import { loadConventions } from '../config/index.js';
+import { getDashboardView } from '../integrations/dashboard.js';
 import { callNotesFor, recapSettings } from './call-notes.js';
 import { zonedParts } from './client-updates.js';
 import {
@@ -15,10 +18,12 @@ import {
   DAY_MS,
   dayStart,
   findOwnPosts,
+  lastTwo,
   NIGHT_MS,
   plainNames,
   readDailyUpdates,
   readerFor,
+  sentDailies,
   silenceSettings,
 } from './draft-pipeline.js';
 import { startDueRuns } from './due-runs.js';
@@ -35,6 +40,7 @@ import { duePhase, nextUpdateDay, shortDate, teamMessagesSince } from './progres
  *  - One draft per client per day. Each carries hidden metadata with its date, read back from Slack before posting.
  *  - A client the team already updated that day is skipped. What was sent after midnight counts for the day before.
  *  - The draft covers everything since the last update the client got, whoever sent it.
+ *  - When the sources show no work at all there is no draft: the lead designer is asked for one line instead.
  */
 
 const SWEEP_MS = 5 * 60 * 1000;
@@ -61,39 +67,20 @@ export function dailySettings(conventions) {
 }
 
 /**
- * The last daily update this client was sent, or null. Read from the drafts, which know what became of them.
- * @param {{ client: WebClient, channelId: string, key: string, sinceMs: number }} args
- * @returns {Promise<{ ms: number, text: string } | null>}
- */
-async function lastSentDaily({ client, channelId, key, sinceMs }) {
-  const sent = await findOwnPosts({
-    client,
-    channelId,
-    oldestTs: (sinceMs / 1000).toFixed(6),
-    eventType: DAILY_EVENT,
-    match: (payload) => payload.client === key && payload.status === 'sent' && Boolean(payload.sent_ts),
-  });
-  const last = sent.sort((a, b) => Number(a.payload.sent_ts) - Number(b.payload.sent_ts)).at(-1);
-  if (!last) return null;
-  const { sent_ts: ts, sent_channel: channel } = last.payload;
-  const res = await client.conversations.history({ channel, oldest: ts, latest: ts, inclusive: true, limit: 1 });
-  return { ms: Number(ts) * 1000, text: res.messages?.[0]?.text || '' };
-}
-
-/**
  * @typedef {Object} DailyUpdate
  * @property {string} key
  * @property {string} name
  * @property {string} lead - The line on top of the draft, or the question when there is none.
  * @property {string} draft - Empty when the designer was asked for a line instead.
  * @property {string} since - What it covers, in words.
+ * @property {string[]} sources - Each line of the draft with where it comes from.
  * @property {string} channel
  * @property {boolean} sent - Posted for approval.
  */
 
 /**
  * Draft today's short update for every client that is due one, and post it for approval.
- * @param {{ client: WebClient, logger?: Logger, conventions?: Conventions, deliver?: boolean, only?: string[], asOf?: number, now?: () => number, query?: typeof query }} args - `asOf` replays a past moment: nothing written after it is read.
+ * @param {{ client: WebClient, logger?: Logger, conventions?: Conventions, deliver?: boolean, only?: string[], asOf?: number, now?: () => number, query?: typeof query, getView?: typeof getDashboardView }} args - `asOf` replays a past moment: nothing written after it is read, and dashboards, which only show today, are left out.
  * @returns {Promise<{ drafts: DailyUpdate[], skipped: Note[], failed: Note[] }>}
  */
 export async function runDailyUpdates({
@@ -105,6 +92,7 @@ export async function runDailyUpdates({
   asOf,
   now = () => asOf ?? Date.now(),
   query: queryFn = query,
+  getView = getDashboardView,
 }) {
   const nowMs = now();
   const d = await openDrafts({ client, conventions, logger, now, query: queryFn });
@@ -153,7 +141,8 @@ export async function runDailyUpdates({
             channelId,
             oldestTs: (dayStartMs / 1000).toFixed(6),
             eventType: DAILY_EVENT,
-            match: (payload) => payload.client === key && payload.date === day.dateKey,
+            // The question a silence alert asked earlier today is not today's update.
+            match: (payload) => payload.client === key && payload.date === day.dateKey && payload.kind !== 'silence',
           })
         ).length > 0;
       if (deliver && (await alreadyDrafted())) {
@@ -170,26 +159,21 @@ export async function runDailyUpdates({
         skip('PIXELUP already sent an update this day');
         continue;
       }
-      const lastByHand = updates.at(-1);
-      const lastFromHere = await lastSentDaily({ client, channelId, key, sinceMs: lookbackMs });
-      const last = [
-        ...(lastByHand ? [{ ms: Number(lastByHand.ts) * 1000, text: lastByHand.text }] : []),
-        ...(lastFromHere && lastFromHere.ms <= nowMs ? [lastFromHere] : []),
-      ]
-        .sort((a, b) => a.ms - b.ms)
-        .at(-1);
+      const fromHere = await sentDailies({ client, channelId, key, sinceMs: lookbackMs, untilMs: nowMs });
+      // From the line the designer gave a silence alert today. One a day is enough.
+      if (fromHere.some((u) => u.date === day.dateKey)) {
+        skip('PIXELUP already sent an update this day');
+        continue;
+      }
+      const before = lastTwo([...updates.map((m) => ({ ms: Number(m.ts) * 1000, text: m.text })), ...fromHere]);
+      const last = before.at(-1);
       const sinceMs = last ? last.ms + 1000 : lookbackMs;
 
       standup ??= readDailyUpdates({ reader, settings, sinceMs: lookbackMs }).catch((e) => {
         logger.error(`Daily updates: drafting without the standup: ${e.message}`);
         return [];
       });
-      const {
-        otherNames,
-        knownDates,
-        dashboard: _,
-        ...sources
-      } = await collectSources({
+      const { otherNames, knownDates, ...sources } = await collectSources({
         reader,
         key,
         conventions,
@@ -199,12 +183,12 @@ export async function runDailyUpdates({
         sinceMs,
         standup: await standup,
         callNotes,
-        // The main updates read the dashboard. This one is about what people said today.
-        getView: null,
+        getView: asOf === undefined ? getView : null,
         logger,
       });
 
       const since = last ? shortDate(last.ms, timezone) : `more than ${daily.lookbackDays} days ago`;
+      // A dashboard always says something, but not that anyone worked today.
       const hasSources = Boolean(
         sources.clientChannel || sources.internalChannel || sources.dailyUpdates || sources.calls,
       );
@@ -215,16 +199,18 @@ export async function runDailyUpdates({
               clientName: cfg.name,
               today: `${day.weekday} ${day.dateKey}`,
               since,
-              lastUpdate: await people.named(last?.text || ''),
+              lastUpdates: await Promise.all(before.map((u) => people.named(u.text))),
             },
+            title: updateTitle(cfg.name, day.dateKey),
             nextUpdate: nextUpdateDay(nowMs, conventions),
             voice: conventions.agency.voice,
             otherNames,
             nameOf: people.nameOf,
             dates: { known: knownDates, today: day.dateKey },
+            newsFrom: last && zonedParts(new Date(last.ms), timezone).dateKey,
             query: queryFn,
           })
-        : { text: '', problems: [], empty: true };
+        : { text: '', problems: [], empty: true, sources: [] };
 
       const { who, where } = await addressees({
         cfg,
@@ -235,9 +221,18 @@ export async function runDailyUpdates({
       const lead = written.text
         ? `${who} here's today's update for ${where}.`
         : written.empty
-          ? `${who} I found nothing for ${cfg.name} today. Reply with one line and I'll draft it.`
+          ? `${who} ${askForWork(cfg.name)}`
           : `${who} I couldn't write a safe ${cfg.name} update today: ${escapeMrkdwn(written.problems.join(', and '))}. Reply with one line and I'll draft it from that.`;
-      const entry = { key, name: cfg.name, lead, draft: written.text, since, channel: channelId, sent: false };
+      const entry = {
+        key,
+        name: cfg.name,
+        lead,
+        draft: written.text,
+        sources: written.sources,
+        since,
+        channel: channelId,
+        sent: false,
+      };
       if (deliver) {
         // Drafting takes a while. Look again, in case the team or another copy of the bot got here first.
         const lastSeen = Number(ours.at(-1)?.ts || 0);

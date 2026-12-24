@@ -8,7 +8,7 @@ import { runProgressUpdates, runUpdateReminders } from '../schedules/progress-up
 /**
  * Run the Tuesday/Friday updates by hand, before trusting the schedule.
  *
- * By default it reads, drafts and prints: nothing is sent.
+ * By default it reads, drafts and prints, with the source of every line: nothing is sent.
  *
  *   node scripts/progress-updates.js                               # today's drafts, for every client
  *   node scripts/progress-updates.js --only cypen,pvx              # just these clients
@@ -86,7 +86,8 @@ if (reminder) {
   for (const d of result.drafts) {
     console.log(`=== ${d.name}${d.sent ? ' (posted)' : ''}`);
     console.log(`${d.ready}\n`);
-    console.log(`${d.draft || `(no draft: ${d.problems.join(', and ')})`}\n`);
+    console.log(`${d.draft || `(no draft: ${d.problems.join(', and ') || 'the sources show no work'})`}\n`);
+    if (d.sources.length) console.log(`Sources:\n${d.sources.map((s) => `  - ${s}`).join('\n')}\n`);
     if (d.lateEdits) console.log(`(${d.lateEdits} message(s) read here were edited after that time.)\n`);
   }
 }

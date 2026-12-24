@@ -1,5 +1,5 @@
 import { confirmDates, datesIn } from './draft-dates.js';
-import { LINK_RULES } from './draft-links.js';
+import { LINK_RULES, withoutAddresses } from './draft-links.js';
 import { orEmpty, plainLine } from './draft-rules.js';
 
 /**
@@ -16,8 +16,10 @@ import { orEmpty, plainLine } from './draft-rules.js';
 export const ITEM_RULES = [
   'First work out the items: every piece of work, request and open question in the sources, one item each. Everyone in',
   'the messages is marked (PIXELUP) or (client). Fill in each item in this order:',
-  '- proof: who said the last thing about it, and what, in at most 12 words: "Daksh (PIXELUP) asked the client for the',
-  '  updated copy".',
+  '- proof: where the item comes from: who said the last thing about it, where, on which date, and what, in at most 30',
+  '  words: "Daksh (PIXELUP), internal channel, Dec 22: asked the client for the updated copy". Never empty: what no',
+  '  source says is not an item, and the text never says more than the proof does, so the proof names all of it. What',
+  '  they sent us proves that we have it, not that we used it. An earlier update to the client proves nothing new.',
   '- heard: for something we sent the client: what they said about it after that, in at most 10 words: "only the image',
   '  swap is missing". Look in their channel and in the call notes. "" when they said nothing yet, or only thanks or that',
   '  they will look. What they asked to change is an item of its own.',
@@ -29,7 +31,9 @@ export const ITEM_RULES = [
   '  "in_review": we sent it to the client for their view, and they have not answered yet. Also when we call it done.',
   '  Once they answered, it is no longer in review, even when our own notes still say it is with them.',
   '  "done": finished, not waiting for their view, and the proof is someone saying so, or a tick on the item. When the',
-  '  last word on it is a request or a plan, it is not done.',
+  '  last word on it is a request or a plan, it is not done. What they asked for is done when our side says that very',
+  '  change was made, never because they like the result. Work that still waits for copy, feedback or a next step may be',
+  '  done in part: say which part, never "finished" or "complete" for the whole.',
   '  "in_progress": started and not finished.',
   '  "next": planned and not started.',
   '  "closed": nobody has to do anything about it any more: handled, answered, dropped or no longer needed.',
@@ -48,6 +52,10 @@ export const ITEM_RULES = [
   '  reply before you label anything in it: the last word counts, not the first.',
   '- A request is closed when the client says it is handled, or when our team says so internally ("they have taken care',
   '  of it"). A to-do about it in the standup is closed too, whatever it says.',
+  '- Before you say we need something from them, look for it in everything they sent after we asked: copy, a file, an',
+  '  answer. When it came, or when our own later work shows we have it, the item is closed.',
+  '- What we told them we would share, and have not shared yet, is a "next" item of ours with the day we gave them:',
+  '  "The updated landing page by Dec 24".',
   '- What we do as soon as their part is in is a "next" item of ours: "Update the pricing page once your copy is in".',
   '- Reaching a next step on paper is not work: something counts as done only when a piece of the work is finished.',
   '  The client signing something off is their decision, which they know about: "closed", not "done".',
@@ -82,8 +90,15 @@ export const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
  * @returns {(raw: unknown, dateFrom?: unknown) => string}
  */
 export function lineReader({ allowedLinks, nameOf, labels, dates }) {
+  /** The title has the day, so "This week, we …" says nothing. Dashes between words are not how the team writes. */
+  const tidy = (/** @type {string} */ text) =>
+    text
+      .replace(/\s+[—–]\s+|—/g, ', ')
+      .replace(/^(?:this week|today)(?:,\s*|\s+(?=(?:we|the|our|your|you|it)\b))(\S)/i, (_, first) =>
+        first.toUpperCase(),
+      );
   return (raw, dateFrom) =>
-    confirmDates(orEmpty(plainLine(raw, { allowedLinks, nameOf, labels })), {
+    confirmDates(tidy(orEmpty(plainLine(raw, { allowedLinks, nameOf, labels }))), {
       known: dates.known,
       today: dates.today,
       told: !/internal/i.test(String(dateFrom || '')),
@@ -99,6 +114,9 @@ export function lineReader({ allowedLinks, nameOf, labels, dates }) {
  * @property {any[]} need - What the client owes.
  * @property {string[]} problems
  */
+
+/** Where a line comes from, for the team. @param {string} text @param {unknown} proof */
+export const sourceOf = (text, proof) => `${text.replace(/^• /, '')} ← ${String(proof || '').trim() || 'no source'}`;
 
 /**
  * Put each item where its labels say.
@@ -116,6 +134,11 @@ export function sortItems(raw) {
       .replace(/[\s-]+/g, '_');
     if (state === 'closed' || state === 'talk' || TALK_NAME.test(name) || (state === 'done' && TALK.test(text)))
       continue;
+    // Every claim needs a source.
+    if (!String(item?.proof || '').trim()) {
+      sorted.problems.push(`nothing shows where "${(name || text).slice(0, 40)}" comes from`);
+      continue;
+    }
     const who = String(item?.who || '').toLowerCase();
     // Only our work can be in review with them, whoever has the next move.
     if (state === 'in_review') {
@@ -133,6 +156,63 @@ export function sortItems(raw) {
     else sorted.problems.push(`the item "${(name || text).slice(0, 40)}" has no state`);
   }
   return sorted;
+}
+
+/** A proof that points at what the client already read. */
+const TOLD =
+  /\b(?:last|main|earlier|previous|our|\d{1,2}|(?:mon|tues|wednes|thurs|fri)day(?:['’]s)?) (?:client )?update\b/i;
+
+/**
+ * The days a proof names, "2026-12-17". A weekday next to a date only repeats it.
+ * @param {string} proof
+ * @param {string} today
+ */
+const daysOf = (proof, today) =>
+  datesIn(
+    proof.replace(/\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b,?/gi, '').replace(/([a-z]{3})(\d)/gi, '$1 $2'),
+    today,
+  )
+    .flatMap((d) => d.keys)
+    .filter((k) => /^\d{4}-/.test(k));
+
+/**
+ * Did the client already know this? It comes from an earlier update, from a day before the news starts, or from what
+ * we told them ourselves on the day of the last update.
+ * @param {unknown} proof
+ * @param {{ newsFrom?: string, today: string, retold?: boolean }} args - `newsFrom`: the day the news starts, "2026-12-22". `retold`: the update looks back over a whole week, so what an update already told counts again.
+ * @returns {boolean}
+ */
+export function isOldNews(proof, { newsFrom = '', today, retold = false }) {
+  const text = String(proof || '');
+  if (!retold && TOLD.test(text)) return true;
+  const newest = daysOf(text, today).sort().at(-1);
+  if (!newest) return false;
+  if (newest < newsFrom) return true;
+  return !retold && newest === newsFrom && newsFrom < today && /client channel/i.test(text);
+}
+
+/** Does this rest only on what the client said or sent? That is not work of ours. @param {unknown} proof */
+export const onlyTheirWord = (proof) => /\(client\)/i.test(String(proof || '')) && !/pixelup/i.test(String(proof));
+
+/** @param {string} text */
+const keyWords = (text) =>
+  new Set(
+    (
+      withoutAddresses(text)
+        .toLowerCase()
+        .match(/[\p{L}\p{N}]{4,}/gu) || []
+    )
+      .filter(
+        (w) =>
+          !/^(?:that|this|with|from|have|been|were|will|your|they|them|then|each|every|into|also|still|next)$/.test(w),
+      )
+      .map((w) => w.slice(0, 5)),
+  );
+
+/** Do two lines tell the same thing? Most of the shorter one's words are in the other. @param {string} a @param {string} b */
+export function saysTheSame(a, b) {
+  const [few, many] = [keyWords(a), keyWords(b)].sort((x, y) => x.size - y.size);
+  return few.size > 2 && [...few].filter((w) => many.has(w)).length / few.size >= 0.6;
 }
 
 /** A piece of work's name inside a sentence: "Logo" → "logo". @param {unknown} work */

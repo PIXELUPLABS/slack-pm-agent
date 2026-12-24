@@ -1,6 +1,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { writeDailyFromLine } from '../agent/daily-draft.js';
+import { updateTitle } from '../agent/draft-dates.js';
 import { exactText, readReply, reviseForNews, warningsFor } from '../agent/draft-edit.js';
 import { dateNote } from '../agent/draft-rules.js';
 import { loadConventions } from '../config/index.js';
@@ -528,6 +529,7 @@ async function answerReplies(d, draft) {
         clientName,
         line: rest.map((m) => m.text).join('\n'),
         today: zonedParts(new Date(d.now()), d.settings.timezone).dateKey,
+        title: updateTitle(clientName, draft.root.fields.date),
         nextUpdate: nextUpdateDay(d.now(), d.conventions),
         voice: d.conventions.agency.voice,
         otherNames,
@@ -717,7 +719,7 @@ export async function remindWaitingDraft(d, { channelId, key, hours }) {
       continue;
     }
     if (draft.messages.some((m) => m.metadata?.event_payload?.kind === 'silence')) return 'already';
-    const why = `nobody has written in ${await whereOf(d, key, channelId)} for ${hours} hours, and `;
+    const why = `we haven't written in ${await whereOf(d, key, channelId)} for ${hours} hours, and `;
     await say(d, draft, await reminderText(d, draft, why), { kind: 'silence' });
     return 'reminded';
   }

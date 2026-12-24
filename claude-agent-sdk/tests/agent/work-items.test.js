@@ -2,10 +2,10 @@ import assert from 'node:assert';
 import { describe, it } from 'node:test';
 
 import { gapsIn, inputNeeded } from '../../agent/draft-rules.js';
-import { sortItems } from '../../agent/work-items.js';
+import { isOldNews, onlyTheirWord, saysTheSame, sortItems } from '../../agent/work-items.js';
 
 /** @param {string} who @param {string} state @param {string} text @param {string} [work] */
-const item = (who, state, text, work = 'Homepage') => ({ who, state, text, work });
+const item = (who, state, text, work = 'Homepage') => ({ who, state, text, work, proof: 'the standup, Dec 21' });
 /** Each heading with the texts under it. @param {...any} items */
 function sorted(...items) {
   const { problems, ...groups } = sortItems(items);
@@ -81,6 +81,12 @@ describe('where an item goes', () => {
     assert.match(sorted(item('', 'next', 'x')).problems.join(), /"Homepage" does not say who does it/);
     assert.match(sorted(item('pixelup', 'soon', 'x')).problems.join(), /"Homepage" has no state/);
   });
+
+  it('refuses an item nothing shows the source of', () => {
+    const { problems, done } = sorted({ ...item('pixelup', 'done', 'Logo exported'), proof: ' ' });
+    assert.match(problems.join(), /nothing shows where "Homepage" comes from/);
+    assert.strictEqual(done, undefined);
+  });
 });
 
 describe('what the designer has to fill in', () => {
@@ -92,5 +98,41 @@ describe('what the designer has to fill in', () => {
       "It needs your input first: fill in [add link], [confirm date] and [add what's next, and when]. [confirm date] is a date I only found in our internal channels.",
     );
     assert.strictEqual(inputNeeded('All set [draft]'), '');
+  });
+});
+
+describe('what is news', () => {
+  /** @param {string} proof @param {Record<string, any>} [over] */
+  const old = (proof, over = {}) => isOldNews(proof, { newsFrom: '2026-12-16', today: '2026-12-21', ...over });
+
+  it('is not what an earlier update told, or what happened before the last one', () => {
+    assert.strictEqual(old('Last update, Dec 15: logo iterations shared'), true);
+    assert.strictEqual(old('Daksh (PIXELUP), client channel, Dec 18 update: shared the logo'), true);
+    assert.strictEqual(old('Tuesday update, client channel: shared the logo'), true);
+    assert.strictEqual(old('Monesh (PIXELUP), standup, Dec15: ticked'), true);
+    assert.strictEqual(old('Monesh (PIXELUP), standup, Wed 2026-12-09 and Fri 2026-12-11: ticked'), true);
+    assert.strictEqual(old('Monesh (PIXELUP), standup, Dec 15 and Thu Dec 17: ticked'), false);
+    assert.strictEqual(old('Monesh (PIXELUP), standup: ticked'), false, 'no day, so nothing shows it is old');
+  });
+
+  it('on the day of the last update, leaves out only what we told them there', () => {
+    assert.strictEqual(old('Daksh (PIXELUP), client channel, Dec 16: shared the logo'), true);
+    assert.strictEqual(old('Monesh (PIXELUP), standup, Dec 16: ticked'), false);
+    assert.strictEqual(old('Daksh (PIXELUP), client channel, Dec 16: shared it', { today: '2026-12-16' }), false);
+  });
+
+  it('counts again when the update looks back over the week', () => {
+    assert.strictEqual(old('Last update, Dec 17: logo iterations shared', { retold: true }), false);
+    assert.strictEqual(old('Last update, Dec 15: logo iterations shared', { retold: true }), true);
+  });
+
+  it('tells their word from ours', () => {
+    assert.strictEqual(onlyTheirWord('Kim (client), client channel, Dec 15: shared a reference'), true);
+    assert.strictEqual(onlyTheirWord('Kim (client) and Daksh (PIXELUP), client channel, Dec 15: agreed'), false);
+  });
+
+  it('sees the same thing said twice, and not two things about one page', () => {
+    assert.strictEqual(saysTheSame('The smooth scrolling is gone', 'We removed smooth scrolling, it is gone'), true);
+    assert.strictEqual(saysTheSame('Homepage: the hero has your copy', 'Homepage: the footer is rebuilt'), false);
   });
 });

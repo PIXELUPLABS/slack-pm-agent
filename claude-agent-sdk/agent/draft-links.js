@@ -126,3 +126,10 @@ export function linkWords(text, links, allowedLinks) {
 
 /** A text as the client reads it: links as their words. @param {string} text */
 export const withoutAddresses = (text) => text.replace(/<https?:[^|>]*\|([^>]*)>/g, '$1');
+
+/** How many words the client reads: links as their words, without bullets and icons. @param {string} text */
+export const wordsIn = (text) =>
+  withoutAddresses(text)
+    .replace(/:[a-z_]+:/g, ' ')
+    .split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
