@@ -88,7 +88,7 @@ A custom AI PM agent ("Pixelup Bot") living in the Pixelup Labs (design agency) 
    - Test by hand: `npm run call-recaps` (prints, sends nothing), `-- --as-of "2026-12-19 22:55"`, `-- --only final`, `-- --send` (test channel only; refused once dry run is off).
 
 15. **Daily updates, and sending approved drafts** — at **9 PM Asia/Kolkata on Monday, Wednesday and Thursday** (`daily_updates` in config) the bot drafts a short update for each active client: one line for everything that moved, what's next and what we need, no headings. It goes to the client's internal channel with Approve, Edit and Reject; with nothing to report it asks the designer for one line. Added 2026-12-23. (`schedules/daily-updates.js`, `agent/daily-draft.js`; approvals: `approvals/draft-*.js`, `approvals/client-send.js`, `agent/draft-edit.js`)
-   - **The one exception to "never posts in a client channel".** An approved daily update or call recap is posted there by `sendApprovedDraft`, and by nothing else. It reads everything again from Slack and checks: latest version, still waiting, not expired, an allowed approver, no gaps or pings, the channel config lists, a client in `client_sends.live_clients` (all ten since 2026-12-24), and that it was not sent before. Main Tuesday/Friday updates and silence drafts have no button: the designer sends those.
+   - **The exception to "never posts in a client channel".** An approved daily update or call recap is posted there by `sendApprovedDraft`, and by nothing else. (The only other thing posted there is a new client's approved welcome, item 18.) It reads everything again from Slack and checks: latest version, still waiting, not expired, an allowed approver, no gaps or pings, the channel config lists, a client in `client_sends.live_clients` (all ten since 2026-12-24), and that it was not sent before. Main Tuesday/Friday updates and silence drafts have no button: the designer sends those.
    - **Approvers**: recaps, the lead designer only; daily updates also `client_sends.approvers`. In the test channel the approvers may do both.
    - **Changes are replies in the draft's thread, or the Edit button** (2026-12-24), by approvers only. Each makes a new version and the old buttons stop working; "use this:" and Edit take the text exactly.
    - **A new message in the client channel holds the draft**: it is shown, and approval is asked again. The one reminder at midnight is off since 2026-12-24 at Arjun's request (`client_sends.reminder: false`); the draft expires at 12 PM the next day.
@@ -101,6 +101,14 @@ A custom AI PM agent ("Pixelup Bot") living in the Pixelup Labs (design agency) 
 16. **Every approval card takes feedback in its thread** — asked for by Arjun on 2026-12-24. Reply under any card and it changes; Approve stays a button. How each card does it is in `AGENTS.md`, "Changing a card by replying to it". A new kind of card must take replies too, and carry `CHANGE_HINT`.
 
 17. **Asking the bot for a client's channels** — "create the channels for Acme" (`propose_client_channels`), added 2026-12-24. It makes an onboarding card for `#{key}-internal` and `#{key}-pixelup`, or just one of them, or the full setup. The hard rule below still holds: only `approveOnboarding` creates channels.
+
+18. **New clients from Contra** — asked for by Arjun on 2026-12-24: when a payment link is made on Contra, Daksh gets the whole setup as a direct message, and nothing happens until he approves it. (`schedules/contra-watch.js`, `approvals/onboarding*.js`)
+   - **Everything is in the card**: both channel names, the team, who is invited, and the welcome message in full, exactly as the client will get it. He changes any of it by replying ("use this:" replaces the welcome word for word) or with Edit.
+   - **On Approve, in this order**: both channels, the team, the welcome in the client's channel, then the client's Slack Connect invite, so the message is there when they join.
+   - **A gap blocks approval.** "[add the kickoff call link]" means an environment variable is missing; he can also give the link in a reply.
+   - **A link says little**: a title, and never an email. The name is read from the title, marked as a guess when the title doesn't show where it ends, and asked for when it names nobody. When the link is paid, the payer's email is added to its card.
+   - **Links for clients we have are skipped silently**; when such a link is paid, a one-line note follows, in case that was wrong.
+   - In a test run the cards go to the test channel and approving does nothing.
 
 Later phases: sync prep agendas, Fireflies action-item follow-through, timeline watchdog (Phase 2); agency-wide scaffolds, capacity/retainer reports, SOP lookups (Phase 3).
 
@@ -125,8 +133,9 @@ Everyone can query ("what's on my plate today", "status of X"); answers are scop
 
 ## Hard rules (never violate)
 
-- The bot NEVER posts messages in client channels. No tool may do so. The one exception is `sendApprovedDraft`
-  (`approvals/client-send.js`): the exact text an allowed person approved, for a client in `client_sends.live_clients`, once.
+- The bot NEVER posts messages in client channels. No tool may do so. The one exception is `approvals/client-send.js`,
+  which posts the exact text an allowed person approved, once: `sendApprovedDraft` for a client in
+  `client_sends.live_clients`, and `sendWelcome` for the welcome on a new client's card, in the channel made for them.
 - Channels are created and people invited in one place only: `approveOnboarding` (`approvals/onboarding.js`), after an
   approver taps Approve on a card that is unchanged since they saw it. An existing channel is only used if the card said so.
 - The Contra login can send money. `integrations/contra.js` calls only the reads in `READ_TOOLS`. Never add a tool there
