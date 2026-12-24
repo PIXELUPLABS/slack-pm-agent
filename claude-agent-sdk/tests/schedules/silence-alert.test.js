@@ -380,7 +380,8 @@ describe('what is posted', () => {
       question.text,
       `<@${DESIGNER}> we haven't written in <#${CLIENT_CHANNEL}> for 25 hours. I found nothing for Acme today. What did you work on? One line is enough.`,
     );
-    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft to approve');
+    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft');
+    assert.strictEqual(question.metadata.event_payload.by_hand, true, 'which the designer sends, never the bot');
   });
 
   it('sends nothing without deliver', async () => {

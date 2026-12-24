@@ -532,7 +532,8 @@ describe('living with the silence alert', () => {
       question.text,
       `<@${DESIGNER}> I found nothing for Acme today. What did you work on? One line is enough.`,
     );
-    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft to approve');
+    assert.strictEqual(question.metadata.event_payload.status, 'asking', 'a reply becomes a draft');
+    assert.strictEqual(question.metadata.event_payload.by_hand, true, 'which the designer sends, never the bot');
     assert.match((await draftAt(slack, '2026-12-22 21:10', { query })).skipped[0].reason, /already got the draft/);
   });
 

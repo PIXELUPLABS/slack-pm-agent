@@ -168,6 +168,9 @@ export async function sendApprovedDraft({
       const others = allowed.slice(1).map((id) => conventions.users?.[id]?.name?.split(' ')[0] || 'another approver');
       return `Only ${['the lead designer', ...others].join(', ').replace(/, ([^,]*)$/, ' or $1')} can approve this.`;
     }
+    if (draft.versions.some((v) => v.fields.by_hand)) {
+      return "I don't send this one. Copy the text and send it to the client yourself.";
+    }
     if (tapped !== draft.latest) return NOT_WAITING.replaced;
     if (fields.status !== 'waiting') return NOT_WAITING[fields.status] || 'This draft is closed.';
     if (now() >= fields.expires_at) return NOT_WAITING.expired;

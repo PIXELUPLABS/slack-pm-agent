@@ -130,19 +130,22 @@ async function designerOf(d, key, channelId) {
   return `@${escapeMrkdwn((await d.people.get(id)).first || id)}`;
 }
 
-/** @param {string} text */
-const whatNow = (text) => {
+/** @param {string} text @param {boolean} [byHand] - The designer sends it, not the bot. */
+const whatNow = (text, byHand = false) => {
   const gaps = gapsIn(text);
   if (gaps.join() === '[add link]') return "It still needs a link: reply with it, or tell me there isn't one.";
   return gaps.length
     ? `It still needs ${listed(gaps)}: reply with what goes there, or tell me to take that line out.${dateNote(gaps)}`
-    : "Reply in this thread with changes, or approve it and I'll send it.";
+    : byHand
+      ? 'Copy it and send it to the client, or reply in this thread with changes.'
+      : "Reply in this thread with changes, or approve it and I'll send it.";
 };
 
-/** @param {Drafts} d @param {string} key @param {string} channelId @param {string[]} warnings */
-async function notesFor(d, key, channelId, warnings) {
-  const notes = warnings.length ? [`:warning: Check before you approve: ${escapeMrkdwn(listed(warnings))}.`] : [];
-  if (channelId === d.settings.testChannel) {
+/** @param {Drafts} d @param {string} key @param {string} channelId @param {string[]} warnings @param {boolean} [byHand] */
+async function notesFor(d, key, channelId, warnings, byHand = false) {
+  const before = byHand ? 'send' : 'approve';
+  const notes = warnings.length ? [`:warning: Check before you ${before}: ${escapeMrkdwn(listed(warnings))}.`] : [];
+  if (!byHand && channelId === d.settings.testChannel) {
     notes.push(`Test: once approved, this goes out in this channel, not in ${await whereOf(d, key, channelId)}.`);
   }
   return notes;
@@ -256,15 +259,15 @@ export async function postDraft(d, { feature, key, channelId, date, text, lead, 
 async function postVersion(d, draft, { text, lead, warnings = [], seen = draft.seen }) {
   const { client, conventions, settings } = d;
   const { channelId, rootTs, latest } = draft;
-  const { feature, client: key, date, remind_at, expires_at } = draft.root.fields;
+  const { feature, client: key, date, remind_at, expires_at, by_hand: byHand } = draft.root.fields;
   if (text.length > MAX_TEXT_CHARS) {
     const tooLong = `That comes to ${text.length} characters, and I can post at most ${MAX_TEXT_CHARS}. Can you shorten it?`;
     await say(d, draft, tooLong, { kind: 'question', seen });
     return;
   }
   const version = latest.fields.version + 1;
-  const intro = `${lead || `Version ${version}.`} ${whatNow(text)}`;
-  const buttons = { approve: !gapsIn(text).length };
+  const intro = `${lead || `Version ${version}.`} ${whatNow(text, byHand)}`;
+  const buttons = { approve: !byHand && !gapsIn(text).length };
   await postToTeam({
     client,
     conventions,
@@ -272,9 +275,12 @@ async function postVersion(d, draft, { text, lead, warnings = [], seen = draft.s
     channelId,
     threadTs: rootTs,
     text: intro,
-    blocks: draftBlocks({ intro, text, notes: await notesFor(d, key, channelId, warnings), buttons }),
+    blocks: draftBlocks({ intro, text, notes: await notesFor(d, key, channelId, warnings, byHand), buttons }),
     eventType: DRAFT_EVENT,
-    payload: { feature, client: key, date, version, status: 'waiting', text, seen, remind_at, expires_at },
+    payload: {
+      ...{ feature, client: key, date, version, status: 'waiting', text, seen, remind_at, expires_at },
+      ...(byHand && { by_hand: true }),
+    },
   });
   await rewrite(d, draft, latest, {
     intro: latest.fields.text ? '_Replaced by the newer version below._' : '_Thanks, drafted below._',
@@ -314,7 +320,9 @@ async function closeSent(d, draft, { ts, targetId, approvedBy }) {
 async function closeExpired(d, draft) {
   const at = new Intl.DateTimeFormat('en-US', { timeZone: d.settings.timezone, hour: 'numeric', hour12: true });
   const time = at.format(new Date(draft.root.fields.expires_at));
-  const line = `:hourglass: Expired: nobody approved it by ${time}, so nothing was sent.`;
+  const line = draft.root.fields.by_hand
+    ? `:hourglass: Closed at ${time}. I don't send this one, so check that the client got it.`
+    : `:hourglass: Expired: nobody approved it by ${time}, so nothing was sent.`;
   await close(d, draft, { status: 'expired', line });
 }
 
@@ -495,7 +503,7 @@ export async function draftToEdit(d, tap) {
     return 'reason' in hand ? hand : { ...hand, sends: false };
   }
   const reason = whyNoEdit(d, draft, tap);
-  return reason ? { reason } : { text: draft.latest.fields.text, rev: '', sends: true };
+  return reason ? { reason } : { text: draft.latest.fields.text, rev: '', sends: !draft.root.fields.by_hand };
 }
 
 /**
@@ -637,9 +645,12 @@ async function answerReplies(d, draft) {
         ({ text } = answer);
         if (answer.flag) warnings.push(answer.flag);
       } else if (!exact) {
-        const hint = gapsIn(text).length
-          ? whatNow(text)
-          : "Tap *Approve and send* on the latest version and I'll send it.";
+        const byHand = draft.root.fields.by_hand;
+        const hint = byHand
+          ? "I don't send this one: copy the draft and send it to the client."
+          : gapsIn(text).length
+            ? whatNow(text)
+            : "Tap *Approve and send* on the latest version and I'll send it.";
         if (answer.action === 'approve') await say(d, draft, hint, { kind: 'hint', seen });
         else await markSeen(d, draft, seen);
         return;
@@ -734,13 +745,17 @@ async function tend(d, draft) {
 
 /** @param {Drafts} d @param {DraftThread} draft @param {string} why */
 async function reminderText(d, draft, why) {
-  const { client: key, expires_at, feature } = draft.root.fields;
+  const { client: key, expires_at, feature, by_hand: byHand } = draft.root.fields;
   const at = new Intl.DateTimeFormat('en-US', { timeZone: d.settings.timezone, hour: 'numeric', hour12: true });
   const what = feature === 'daily' ? 'update' : 'recap';
   const todo =
     draft.latest.fields.status === 'asking'
       ? `I still need a line from you to draft the ${what}.`
-      : `this ${what} is still waiting. Approve the latest version, or reply with changes.`;
+      : byHand
+        ? `this ${what} is still open here. If the client doesn't have it yet, send them the latest version.`
+        : `this ${what} is still waiting. Approve the latest version, or reply with changes.`;
+  if (byHand && draft.latest.fields.status !== 'asking')
+    return `${await designerOf(d, key, draft.channelId)} ${why}${todo}`;
   return `${await designerOf(d, key, draft.channelId)} ${why}${todo} It expires at ${at.format(new Date(expires_at))}.`;
 }
 

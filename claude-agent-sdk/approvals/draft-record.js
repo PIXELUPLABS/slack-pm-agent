@@ -44,6 +44,7 @@ const MIN_REMINDER_MS = 60 * 60 * 1000;
  * @property {number} expires_at
  * @property {string} seen - The newest reply this version already takes into account.
  * @property {boolean} [open] - On the first message only: false once nothing more will happen.
+ * @property {boolean} [by_hand] - The designer sends this one, so it never gets an Approve button: a Tuesday, Friday or silence draft written from their own line.
  * @property {string} [approved_by]
  * @property {string} [sent_ts] - On the first message only: the message the client got.
  *

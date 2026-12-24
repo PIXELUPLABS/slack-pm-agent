@@ -141,7 +141,8 @@ export async function runDailyUpdates({
             channelId,
             oldestTs: (dayStartMs / 1000).toFixed(6),
             eventType: DAILY_EVENT,
-            // The question a silence alert asked earlier today is not today's update.
+            // The question a silence alert asked earlier today is not today's update. If the designer sent what came
+            // of it, that is found in the client channel below.
             match: (payload) => payload.client === key && payload.date === day.dateKey && payload.kind !== 'silence',
           })
         ).length > 0;
@@ -160,11 +161,6 @@ export async function runDailyUpdates({
         continue;
       }
       const fromHere = await sentDailies({ client, channelId, key, sinceMs: lookbackMs, untilMs: nowMs });
-      // From the line the designer gave a silence alert today. One a day is enough.
-      if (fromHere.some((u) => u.date === day.dateKey)) {
-        skip('PIXELUP already sent an update this day');
-        continue;
-      }
       const before = lastTwo([...updates.map((m) => ({ ms: Number(m.ts) * 1000, text: m.text })), ...fromHere]);
       const last = before.at(-1);
       const sinceMs = last ? last.ms + 1000 : lookbackMs;

@@ -464,8 +464,9 @@ export async function runProgressUpdates({
 
       if (draft.empty) {
         waiting ??= await openDrafts({ client, conventions, logger, now, query: queryFn });
+        // The designer sends this update, so the draft made from their line gets no Approve button either.
         const question = { feature: /** @type {const} */ ('daily'), key, date: day.dateKey, text: '', lead: ready };
-        await postDraft(waiting, { ...question, channelId: postChannel });
+        await postDraft(waiting, { ...question, channelId: postChannel, extra: { by_hand: true } });
         entry.sent = true;
         drafts.push(entry);
         continue;

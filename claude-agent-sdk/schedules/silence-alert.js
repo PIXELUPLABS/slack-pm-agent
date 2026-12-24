@@ -499,10 +499,14 @@ export async function runSilenceCheck({
       const eventType = SILENCE_EVENT;
       const payload = { client: key, client_channel: cfg.client_channel, silent_since: last.ours.ts };
       if (draft.empty) {
-        // A question, not an alert with nothing under it: the designer's reply to it becomes the draft.
+        // A question, not an alert with nothing under it: the designer's reply becomes a draft they send themselves.
         drafts ??= await openDrafts({ client, conventions, logger, now, query: queryFn });
         const question = { feature: /** @type {const} */ ('daily'), key, date: today.dateKey, text: '', lead: alert };
-        await postDraft(drafts, { ...question, channelId: postChannel, extra: { ...payload, kind: 'silence' } });
+        await postDraft(drafts, {
+          ...question,
+          channelId: postChannel,
+          extra: { ...payload, kind: 'silence', by_hand: true },
+        });
       } else {
         const note = { ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } };
         await (draft.text ? postNote(note) : postToTeam(note));

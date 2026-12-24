@@ -14,7 +14,7 @@ import {
   sweepDrafts,
 } from '../../approvals/draft-thread.js';
 import { SENT_EVENT, silenceSettings } from '../../schedules/draft-pipeline.js';
-import { draftModel } from '../fixtures/draft-model.js';
+import { draftModel, written } from '../fixtures/draft-model.js';
 import {
   BOT,
   CLIENT_CHANNEL,
@@ -49,6 +49,7 @@ async function setUp({
   text = DRAFT,
   answers = {},
   messages = {},
+  byHand = false,
 } = {}) {
   const slack = fakeSlack(messages);
   slack.users[FOUNDER] = { id: FOUNDER, team_id: TEAM, profile: { real_name: 'Arjun Sharma' } };
@@ -64,7 +65,10 @@ async function setUp({
   };
   at('2026-12-23 21:00');
   const lead = "<@U0DESIGNER> here's today's update.";
-  const extra = feature === 'recap' ? { kind: 'recap', sources: 'fireflies:1' } : {};
+  const extra = {
+    ...(feature === 'recap' && { kind: 'recap', sources: 'fireflies:1' }),
+    ...(byHand && { by_hand: true }),
+  };
   const rootTs = await postDraft(await open(), {
     feature,
     key: 'acme',
@@ -415,6 +419,52 @@ describe('changing a draft', () => {
     await d.reply(DESIGNER, '2026-12-23 21:05', 'link the page <https://good.example/a>');
     const { text: kept } = d.latest().metadata.event_payload;
     assert.match(kept, /<https:\/\/good\.example\/a\|the page> and \[add link\]$/);
+  });
+});
+
+describe('a draft from the designer’s own line', () => {
+  const LINE = 'icons are drawn';
+  const answers = { ...EDIT, write: written({ done: ['The icons are drawn.'] }) };
+
+  it('can be approved on a daily update, where the bot sends', async () => {
+    const d = await setUp({ text: '', answers });
+    await d.reply(DESIGNER, '2026-12-23 21:20', LINE);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
+    assert.strictEqual(await d.approve(), '');
+    assert.strictEqual(d.sent().length, 1);
+  });
+
+  it('is never sent by the bot on a Tuesday, a Friday or after a silence', async () => {
+    const d = await setUp({ text: '', byHand: true, answers });
+    await d.reply(DESIGNER, '2026-12-23 21:20', LINE);
+    assert.match(d.latest().text, /Copy it and send it to the client, or reply in this thread with changes\.$/);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_edit', 'draft_reject']);
+    assert.match(await d.approve(), /^I don't send this one\./);
+    assert.match(await d.approve(FOUNDER), /^I don't send this one\./);
+
+    // Nor after a change, in the thread or in the form.
+    await d.reply(DESIGNER, '2026-12-23 21:30', 'say pricing page');
+    assert.strictEqual(d.versions().length, 3);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_edit', 'draft_reject']);
+    const tap = { channelId: d.channelId, rootTs: d.rootTs, messageTs: d.latest().ts, userId: DESIGNER };
+    const form = await draftToEdit(await d.open(), tap);
+    assert.strictEqual('sends' in form && form.sends, false, 'the form does not promise an Approve button');
+    assert.strictEqual(await saveEdit(await d.open(), { ...tap, rev: '', was: '', text: 'My own words.' }), '');
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_edit', 'draft_reject']);
+    assert.match(await d.approve(), /^I don't send this one\./);
+    assert.strictEqual(d.sent().length, 0);
+  });
+
+  it('reminds and closes without saying that it waits for approval', async () => {
+    const d = await setUp({ text: '', byHand: true, answers });
+    await d.reply(DESIGNER, '2026-12-23 21:20', LINE);
+    d.at('2026-12-24 00:05');
+    await sweepDrafts(await d.open());
+    assert.match(d.lastSaid(), /still open here\. If the client doesn't have it yet, send them the latest version\.$/);
+    d.at('2026-12-24 12:05');
+    await sweepDrafts(await d.open());
+    assert.match(d.latest().text, /^:hourglass: Closed at 12 PM\. I don't send this one/);
+    assert.strictEqual(d.sent().length, 0);
   });
 });
 

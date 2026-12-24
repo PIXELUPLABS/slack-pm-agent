@@ -355,8 +355,8 @@ describe('next to the silence alert and the main updates', () => {
     const draft = slack.store[INTERNAL].at(-1);
     assert.match(draft.metadata.event_payload.text, /The icons are drawn/);
     const tap = { channelId: INTERNAL, rootTs: root.ts, messageTs: draft.ts, userId: DESIGNER };
-    await approveDraft(await open(), tap);
-    assert.strictEqual(slack.store[CLIENT_CHANNEL].at(-1).metadata.event_type, SENT_EVENT);
+    assert.match(await approveDraft(await open(), tap), /^I don't send this one\./);
+    slack.store[CLIENT_CHANNEL].push(said(DESIGNER, '2026-12-23 15:10', 'UPDATE: The icons are drawn.'));
     assert.match((await draftAt(slack, '2026-12-23 21:00')).skipped[0].reason, /already sent an update/);
   });
 
