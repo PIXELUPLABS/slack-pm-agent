@@ -38,7 +38,7 @@ import {
 import { isUpdateDay, nextUpdateDay, shortDate, teamMessagesSince, updateSettings } from './progress-updates.js';
 
 /**
- * 24-hour silence alert. When PIXELUP has written nothing in an active client's channel for `silence_hours`,
+ * Silence alert. When PIXELUP has written nothing in an active client's channel for `silence_hours`,
  * whoever spoke last, the bot drafts the client update and posts it in that project's internal channel. The
  * lead designer copies it, edits it if needed, and sends it. The bot never sends it.
  *

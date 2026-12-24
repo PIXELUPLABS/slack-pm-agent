@@ -6,7 +6,7 @@ import { silenceSettings } from '../schedules/draft-pipeline.js';
 import { alertConventions, runSilenceCheck, silenceCoverage } from '../schedules/silence-alert.js';
 
 /**
- * Run the 24-hour silence check by hand, before trusting the schedule.
+ * Run the silence check by hand, before trusting the schedule.
  *
  * By default it reads, drafts and prints, with the source of every line: nothing is sent.
  *

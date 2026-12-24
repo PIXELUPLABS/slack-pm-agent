@@ -326,7 +326,7 @@
     "start_hour": 12,
     "end_hour": 21,
     "timezone": "Asia/Kolkata",
-    "silence_hours": 24,
+    "silence_hours": 36,
     "active_days": 28,
     "draft_lookback_days": 14,
     "clients": {
