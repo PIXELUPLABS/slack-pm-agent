@@ -3,6 +3,7 @@ import { beforeEach, describe, it, mock } from 'node:test';
 
 import { createProposalTools, resetRegistrationAlertCache } from '../../../agent/tools/proposals.js';
 import { resetChannelCache } from '../../../agent/tools/slack-read.js';
+import { proposalStore } from '../../../approvals/store.js';
 import { resetResolverCache } from '../../../config/resolver.js';
 
 /**
@@ -66,6 +67,7 @@ describe('propose_channel_message', () => {
     resetResolverCache();
     resetChannelCache();
     resetRegistrationAlertCache();
+    proposalStore._store.clear();
   });
 
   it('posts an approval card for an internal channel', async () => {

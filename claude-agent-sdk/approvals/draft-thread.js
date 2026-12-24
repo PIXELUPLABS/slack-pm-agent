@@ -2,7 +2,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { writeDailyFromLine } from '../agent/daily-draft.js';
 import { updateTitle } from '../agent/draft-dates.js';
-import { exactText, readReply, reviseForNews, warningsFor } from '../agent/draft-edit.js';
+import { exactText, readReply, reviseForNews, warningsFor, withoutTags } from '../agent/draft-edit.js';
 import { dateNote } from '../agent/draft-rules.js';
 import { loadConventions } from '../config/index.js';
 import { zonedParts } from '../schedules/client-updates.js';
@@ -16,7 +16,9 @@ import {
   plainNames,
   postToTeam,
   RECAP_EVENT,
+  SILENCE_EVENT,
   silenceSettings,
+  UPDATE_EVENT,
   updateTeamPost,
   whoAmI,
 } from '../schedules/draft-pipeline.js';
@@ -28,17 +30,19 @@ import {
   deadlines,
   draftBlocks,
   gapsIn,
+  isHandSent,
   loadDraft,
   MAX_TEXT_CHARS,
   sendSettings,
 } from './draft-record.js';
+import { CHANGED_MEANWHILE, catchUpOnHandReplies, handDraftToEdit, saveHandEdit, tooLong } from './hand-sent.js';
 
 /**
  * A draft's life in its thread: posted, changed by replies, approved or rejected, reminded about, expired.
  *
  *  - Only the people in `approversFor` can change or approve it. Anyone else's reply is ignored.
- *  - Every change is a new version with new buttons; the old one loses its buttons. The buttons are the only way
- *    to approve: a reply saying "looks good" sends nothing.
+ *  - Every change, by reply or with Edit, is a new version with new buttons; the old one loses its buttons. The
+ *    buttons are the only way to approve: a reply saying "looks good" sends nothing.
  *  - Sending is `sendApprovedDraft`'s (`approvals/client-send.js`). Nothing here posts to a client.
  *  - All state is in Slack (`approvals/draft-record.js`). `sweepDrafts` runs every few minutes and picks up what
  *    was missed while the bot was down: replies, reminders, expiry, and a send that was cut short.
@@ -454,6 +458,79 @@ export function rejectDraft(d, { channelId, rootTs, messageTs, userId }) {
   });
 }
 
+// ---- The Edit form ---------------------------------------------------------------------------------
+
+/**
+ * Why this person can't change this version by hand right now, or ''.
+ * @param {Drafts} d
+ * @param {DraftThread} draft
+ * @param {Pick<Tap, 'messageTs' | 'userId'>} tap
+ * @returns {string}
+ */
+function whyNoEdit(d, draft, { messageTs, userId }) {
+  const { client: key, feature, expires_at } = draft.root.fields;
+  const cfg = d.settings.clients[key];
+  if (!cfg) return "I can't find that draft any more.";
+  const isTest = draft.channelId === d.settings.testChannel;
+  if (!approversFor({ feature, cfg, sends: d.sends, isTest }).includes(userId)) return "You can't change this one.";
+  if (draft.latest.ts !== messageTs) return CHANGED_MEANWHILE;
+  if (draft.latest.fields.status !== 'waiting' || isLocked(d, draft) || d.now() >= expires_at) {
+    return 'This draft is already closed.';
+  }
+  return '';
+}
+
+/**
+ * Someone tapped Edit: what the form starts from, or why there is none. `sends`: the bot sends it once approved.
+ * @param {Drafts} d
+ * @param {Tap} tap
+ * @returns {Promise<{ reason: string } | { text: string, rev: string, sends: boolean }>}
+ */
+export async function draftToEdit(d, tap) {
+  const { channelId, rootTs } = tap;
+  const draft = await loadDraft({ client: d.client, channelId, rootTs, botUserId: d.botUserId });
+  if (!draft) {
+    const hand = await handDraftToEdit(d, tap);
+    if (!hand) return { reason: "I can't find that draft any more." };
+    return 'reason' in hand ? hand : { ...hand, sends: false };
+  }
+  const reason = whyNoEdit(d, draft, tap);
+  return reason ? { reason } : { text: draft.latest.fields.text, rev: '', sends: true };
+}
+
+/**
+ * Save what someone wrote in the Edit form. Everything is checked again: the form may have been open for an hour.
+ * @param {Drafts} d
+ * @param {Tap & { rev: string, was: string, text: string }} edit - `was`: the text the form started with, as the form writes it.
+ * @returns {Promise<string>} Why it was not saved, or ''.
+ */
+export async function saveEdit(d, { rev, was, text: given, ...tap }) {
+  const { channelId, rootTs, userId } = tap;
+  for (const [, id] of given.matchAll(/<@([A-Z0-9]+)/g)) await d.people.get(id);
+  const { text, untagged } = withoutTags(given, d.people.nameOf);
+  if (!text) return 'There is nothing in it.';
+  if (text === was) return '';
+  const found = await inTurn(rootTs, async () => {
+    const draft = await loadDraft({ client: d.client, channelId, rootTs, botUserId: d.botUserId });
+    if (!draft) return null;
+    const reason = whyNoEdit(d, draft, tap);
+    if (reason) return reason;
+    if (text.length > MAX_TEXT_CHARS) return tooLong(text, MAX_TEXT_CHARS);
+    const warnings = await warningsIn(d, draft, text);
+    if (untagged) warnings.push('I took out the tags, because nobody gets tagged in a client channel');
+    const name = escapeMrkdwn((await d.people.get(userId)).name || 'someone');
+    await postVersion(d, draft, {
+      text,
+      lead: `Version ${draft.latest.fields.version + 1}, edited by ${name}.`,
+      warnings,
+    });
+    return '';
+  });
+  return (
+    found ?? (await saveHandEdit(d, { channelId, rootTs, userId, rev, text })) ?? "I can't find that draft any more."
+  );
+}
+
 // ---- Replies --------------------------------------------------------------------------------------
 
 /**
@@ -598,19 +675,23 @@ async function markSeen(d, draft, seen) {
 // ---- What happens on its own ----------------------------------------------------------------------
 
 /**
- * The drafts in a channel that something can still happen to.
+ * The drafts in a channel that something can still happen to: the ones to approve, and the ones sent by hand.
  * @param {Drafts} d
  * @param {string} channelId
- * @returns {Promise<Array<{ ts: string, payload: any }>>}
  */
 async function openRoots(d, channelId) {
-  return findOwnPosts({
+  const isOpen = (/** @type {any} */ payload) => payload.open === true && Boolean(payload.status);
+  const posts = await findOwnPosts({
     client: d.client,
     channelId,
     oldestTs: ((d.now() - DRAFT_LIFE_MS) / 1000).toFixed(6),
-    eventType: [DAILY_EVENT, RECAP_EVENT],
-    match: (payload) => payload.open === true && Boolean(payload.status),
+    eventType: [DAILY_EVENT, RECAP_EVENT, UPDATE_EVENT, SILENCE_EVENT],
+    match: () => true,
   });
+  return {
+    toApprove: posts.filter((p) => [DAILY_EVENT, RECAP_EVENT].includes(p.eventType) && isOpen(p.payload)),
+    byHand: posts.filter((p) => isHandSent({ metadata: { event_type: p.eventType, event_payload: p.payload } })),
+  };
 }
 
 /**
@@ -682,7 +763,9 @@ export async function sweepDrafts(d) {
   const result = { open: 0, failed: 0 };
   for (const channelId of channels) {
     try {
-      for (const { ts: rootTs } of await openRoots(d, channelId)) {
+      const { toApprove, byHand } = await openRoots(d, channelId);
+      result.failed += await catchUpOnHandReplies(d, channelId, byHand);
+      for (const { ts: rootTs } of toApprove) {
         result.open++;
         await inTurn(rootTs, async () => {
           const draft = await loadDraft({ client: d.client, channelId, rootTs, botUserId: d.botUserId });
@@ -708,7 +791,7 @@ export async function sweepDrafts(d) {
  * @returns {Promise<'none' | 'reminded' | 'already'>}
  */
 export async function remindWaitingDraft(d, { channelId, key, hours }) {
-  const roots = (await openRoots(d, channelId)).filter((r) => r.payload.client === key);
+  const roots = (await openRoots(d, channelId)).toApprove.filter((r) => r.payload.client === key);
   for (const { ts: rootTs } of roots) {
     const draft = await loadDraft({ client: d.client, channelId, rootTs, botUserId: d.botUserId });
     if (

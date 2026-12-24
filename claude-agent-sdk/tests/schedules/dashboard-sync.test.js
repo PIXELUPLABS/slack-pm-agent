@@ -569,6 +569,34 @@ describe('runDashboardSync', () => {
     assert.strictEqual(client.chat.postMessage.mock.callCount(), 0);
   });
 
+  it('includes clients the bot set up, and waits quietly for their dashboard', async () => {
+    const { DashboardError } = await import('../../integrations/dashboard.js');
+    const run = (/** @type {any} */ over) =>
+      runDashboardSync({
+        client: /** @type {any} */ (slackClient([message('Sent v2 to the client')])),
+        workspace,
+        query: /** @type {any} */ (fakeQuery(answer)),
+        logger: quietLogger,
+        getView: /** @type {any} */ (async () => viewOf()),
+        conventions: { ...conventions, dashboard_sync: { enabled: true, projects: {} } },
+        moreProjects: async () => ({ acme: { client_channel: 'CX', internal_channel: 'C1' } }),
+        ...over,
+      });
+    const missing = async () => {
+      throw new DashboardError('No such project', 404);
+    };
+    assert.strictEqual((await run({})).cards[0].postedIn, 'acme-internal');
+    const early = await run({ getView: missing });
+    assert.deepStrictEqual([early.failed, early.nothing], [[], ['acme (no dashboard yet)']]);
+    // One that config lists should have a dashboard, so there a 404 is a failure.
+    assert.strictEqual((await run({ getView: missing, conventions })).failed.length, 1);
+    // And not being able to look for new ones does not stop the rest.
+    const broken = async () => {
+      throw new Error('ratelimited');
+    };
+    assert.strictEqual((await run({ moreProjects: broken, conventions })).cards.length, 1);
+  });
+
   it('dry run: builds the card but sends nothing', async () => {
     const client = slackClient([message('Sent v2 to the client')]);
     const result = await runDashboardSync({

@@ -5,10 +5,12 @@ import { draftId, sendApprovedDraft, sendTarget } from '../../approvals/client-s
 import { approversFor, deadlines, gapsIn, sendSettings } from '../../approvals/draft-record.js';
 import {
   approveDraft,
+  draftToEdit,
   handleReplies,
   openDrafts,
   postDraft,
   rejectDraft,
+  saveEdit,
   sweepDrafts,
 } from '../../approvals/draft-thread.js';
 import { SENT_EVENT, silenceSettings } from '../../schedules/draft-pipeline.js';
@@ -121,10 +123,80 @@ const buttons = (m) =>
 const shown = (m) => JSON.stringify(m.blocks);
 const EDIT = { edit: { action: 'edit', text: DRAFT.replace('homepage', 'pricing page'), flag: '' } };
 
+describe('editing a draft in the form', () => {
+  const NEW = DRAFT.replace('homepage', 'pricing page');
+  /** @param {Awaited<ReturnType<typeof setUp>>} d @param {any} [over] */
+  const tapOf = (d, over = {}) => ({
+    channelId: d.channelId,
+    rootTs: d.rootTs,
+    messageTs: d.latest().ts,
+    userId: DESIGNER,
+    ...over,
+  });
+  /** @param {Awaited<ReturnType<typeof setUp>>} d @param {string} text @param {any} [over] */
+  const save = async (d, text, over = {}) => saveEdit(await d.open(), { ...tapOf(d, over), rev: '', was: DRAFT, text });
+
+  it('becomes a new version that says who edited it, and only that one can be approved', async () => {
+    const d = await setUp();
+    const first = d.latest().ts;
+    assert.deepStrictEqual(await draftToEdit(await d.open(), tapOf(d)), { text: DRAFT, rev: '', sends: true });
+    assert.strictEqual(await save(d, NEW), '');
+    assert.strictEqual(d.versions().length, 2);
+    assert.match(d.latest().text, /^Version 2, edited by Fahad Khan\./);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.versions()[0]), []);
+    assert.match(await d.approve(DESIGNER, first), /newer version/);
+    assert.strictEqual(d.sent().length, 0, 'saving sends nothing');
+    assert.strictEqual(await d.approve(), '');
+    assert.strictEqual(d.sent()[0].text, NEW);
+    assert.strictEqual(d.query.mock.callCount(), 0, 'no model rewrites what a person wrote');
+  });
+
+  it('is only for who may approve: a recap is the lead designer’s alone', async () => {
+    const d = await setUp({ feature: 'recap' });
+    for (const userId of [FOUNDER, DESIGNER_2, CONTACT]) {
+      assert.deepStrictEqual(await draftToEdit(await d.open(), tapOf(d, { userId })), {
+        reason: "You can't change this one.",
+      });
+      assert.match(await save(d, NEW, { userId }), /can't change this one/);
+    }
+    assert.strictEqual(d.versions().length, 1);
+    assert.strictEqual(await save(d, NEW), '');
+  });
+
+  it('makes no new version when nothing was changed, and says why something can’t be saved', async () => {
+    const d = await setUp();
+    assert.strictEqual(await save(d, DRAFT), '');
+    assert.match(await save(d, ' <!here> '), /nothing in it/);
+    assert.match(await save(d, 'x'.repeat(2901)), /at most 2900/);
+    assert.strictEqual(d.versions().length, 1);
+  });
+
+  it('refuses an old version, a closed draft and an expired one', async () => {
+    const d = await setUp({ answers: EDIT });
+    const first = d.latest().ts;
+    await d.reply(DESIGNER, '2026-12-23 21:10', 'pricing page');
+    assert.match(await save(d, 'Mine', { messageTs: first }), /changed while you were editing/);
+    d.at('2026-12-24 12:01');
+    assert.match(await save(d, 'Mine'), /already closed/);
+    const other = await setUp();
+    await other.reject();
+    assert.match(await save(other, 'Mine'), /already closed/);
+  });
+
+  it('takes out tags and points out what a client should not read', async () => {
+    const d = await setUp();
+    assert.strictEqual(await save(d, `<@${DESIGNER}> says the invoice is $500`), '');
+    assert.strictEqual(d.latest().metadata.event_payload.text, 'Fahad says the invoice is $500');
+    assert.match(shown(d.latest()), /money/);
+    assert.match(shown(d.latest()), /I took out the tags/);
+  });
+});
+
 describe('approving a draft', () => {
   it('sends the approved text word for word, once, and says who approved it', async () => {
     const d = await setUp();
-    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
     assert.strictEqual(await d.approve(), '');
     const [message, ...rest] = d.sent();
     assert.strictEqual(rest.length, 0);
@@ -234,11 +306,11 @@ describe('approving a draft', () => {
       text: `${DRAFT}\n• Next call: [add date]`,
       answers: { edit: { action: 'edit', text: `${DRAFT}\n• Next call: Thursday`, flag: '' } },
     });
-    assert.deepStrictEqual(buttons(d.latest()), ['draft_reject']);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_edit', 'draft_reject']);
     assert.match(shown(d.latest()), /It still needs \[add date\]/);
     assert.match(await d.approve(), /still needs \[add date\]/);
     await d.reply(DESIGNER, '2026-12-23 21:05', 'thursday');
-    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
     await d.approve();
     assert.match(d.sent()[0].text, /Next call: Thursday$/);
   });
@@ -306,7 +378,7 @@ describe('changing a draft', () => {
     const d = await setUp({ answers: { edit: { action: 'question', question: 'Which line should say Thursday?' } } });
     await d.reply(DESIGNER, '2026-12-23 21:05', 'say thursday');
     assert.strictEqual(d.lastSaid(), 'Which line should say Thursday?');
-    assert.deepStrictEqual(buttons(d.versions()[0]), ['draft_approve', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.versions()[0]), ['draft_approve', 'draft_edit', 'draft_reject']);
   });
 
   it('never takes a reply as an approval', async () => {
@@ -323,7 +395,7 @@ describe('changing a draft', () => {
     await sweepDrafts(await d.open());
     assert.strictEqual(d.thread().length, before);
     assert.strictEqual(d.query.mock.callCount(), 1);
-    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
   });
 
   it('points out what a client should not read before anyone approves it', async () => {
@@ -334,7 +406,7 @@ describe('changing a draft', () => {
       shown(d.latest()),
       /Check before you approve: it mentions money.*it mentions hours.*the team was late/,
     );
-    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_reject']);
+    assert.deepStrictEqual(buttons(d.latest()), ['draft_approve', 'draft_edit', 'draft_reject']);
   });
 
   it('only links to what was in the draft or in the reply', async () => {

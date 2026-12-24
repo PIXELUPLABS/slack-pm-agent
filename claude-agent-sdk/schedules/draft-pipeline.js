@@ -66,7 +66,7 @@ const TEAM_CHANNEL_KEYS = new Set(['pixelup', 'design-engineering', 'content']);
 /** @typedef {import('../config/index.js').SilenceClientConfig} SilenceClientConfig */
 /** @typedef {import('@slack/web-api').WebClient} WebClient */
 /** @typedef {{ info: Function, error: Function }} Logger */
-/** @typedef {{ id: string, name: string, isMember: boolean, isShared: boolean }} WorkspaceChannel */
+/** @typedef {{ id: string, name: string, isMember: boolean, isShared: boolean, creator?: string }} WorkspaceChannel */
 
 /**
  * Settings with defaults filled in. Dry run is on unless config says exactly `false`.
@@ -237,6 +237,7 @@ export async function listChannels(client) {
         name: c.name || '',
         isMember: Boolean(c.is_member),
         isShared: Boolean(c.is_ext_shared),
+        creator: c.creator || '',
       });
     }
     cursor = res.response_metadata?.next_cursor || undefined;
@@ -306,11 +307,11 @@ export async function realMessagesSince({ client, channelId, sinceMs, people }) 
  * The bot's own posts of one or more kinds in a channel since a moment, read back from their metadata. Every page is read,
  * and too many to be sure is an error: a post that is missed here would be made again.
  * @param {{ client: WebClient, channelId: string, oldestTs: string, eventType: string | string[], match: (payload: any) => boolean }} args
- * @returns {Promise<Array<{ ts: string, payload: any }>>}
+ * @returns {Promise<Array<{ ts: string, eventType: string, payload: any, latestReply: string }>>} `latestReply`: the ts of the last reply under it, or ''.
  */
 export async function findOwnPosts({ client, channelId, oldestTs, eventType, match }) {
   const types = [eventType].flat();
-  /** @type {Array<{ ts: string, payload: any }>} */
+  /** @type {Array<{ ts: string, eventType: string, payload: any, latestReply: string }>} */
   const found = [];
   /** @type {string | undefined} */
   let cursor;
@@ -324,7 +325,9 @@ export async function findOwnPosts({ client, channelId, oldestTs, eventType, mat
     });
     for (const m of /** @type {any[]} */ (res.messages || [])) {
       const payload = types.includes(m.metadata?.event_type) ? m.metadata.event_payload : null;
-      if (payload && match(payload)) found.push({ ts: m.ts, payload });
+      if (payload && match(payload)) {
+        found.push({ ts: m.ts, eventType: m.metadata.event_type, payload, latestReply: m.latest_reply || '' });
+      }
     }
     cursor = res.has_more ? res.response_metadata?.next_cursor || undefined : undefined;
     if (!cursor) return found;
@@ -443,7 +446,7 @@ export async function postToTeam({
 
 /**
  * Change one of the bot's own posts to the team, its record included.
- * @param {{ client: WebClient, conventions: Conventions, settings: SilenceSettings, channelId: string, ts: string, text: string, blocks: any[], eventType: string, payload: Record<string, any> }} args
+ * @param {{ client: WebClient, conventions: Conventions, settings: SilenceSettings, channelId: string, ts: string, text: string, blocks?: any[], eventType: string, payload: Record<string, any> }} args - Without `blocks` it becomes plain text.
  * @returns {Promise<void>}
  */
 export async function updateTeamPost({

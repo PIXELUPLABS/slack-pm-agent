@@ -3,6 +3,7 @@ import { beforeEach, describe, it, mock } from 'node:test';
 
 import { createProposalTools, resetRegistrationAlertCache } from '../../../agent/tools/proposals.js';
 import { resetChannelCache } from '../../../agent/tools/slack-read.js';
+import { proposalStore } from '../../../approvals/store.js';
 import { resetResolverCache } from '../../../config/resolver.js';
 
 /**
@@ -63,6 +64,7 @@ describe('canvas proposal → unregistered-client alert', () => {
     resetResolverCache();
     resetChannelCache();
     resetRegistrationAlertCache();
+    proposalStore._store.clear();
   });
 
   it('DMs the configured lead when the target is an unregistered {key}-internal channel', async () => {

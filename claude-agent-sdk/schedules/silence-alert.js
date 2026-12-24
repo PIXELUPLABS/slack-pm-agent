@@ -7,6 +7,7 @@ import { findProgressUpdates } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
 import { isLive, sendSettings } from '../approvals/draft-record.js';
 import { openDrafts, postDraft, remindWaitingDraft } from '../approvals/draft-thread.js';
+import { asMessage, postNote } from '../approvals/hand-sent.js';
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { categoryRequiresResponse, classifyClientMessage } from '../listeners/events/client-message-classifier.js';
@@ -503,13 +504,14 @@ export async function runSilenceCheck({
         const question = { feature: /** @type {const} */ ('daily'), key, date: today.dateKey, text: '', lead: alert };
         await postDraft(drafts, { ...question, channelId: postChannel, extra: { ...payload, kind: 'silence' } });
       } else {
-        await postToTeam({ ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } });
+        const note = { ...target, eventType, text: alert, payload: { ...payload, kind: 'alert', hours } };
+        await (draft.text ? postNote(note) : postToTeam(note));
       }
       postedHere.set(`${postChannel}:${cfg.client_channel}`, now());
       entry.sent = true;
       alerts.push(entry);
       if (draft.text)
-        await postToTeam({ ...target, eventType, text: draft.text, payload: { ...payload, kind: 'draft' } });
+        await postToTeam({ ...target, eventType, ...asMessage(draft.text), payload: { ...payload, kind: 'draft' } });
     } catch (e) {
       const reason = /** @type {Error} */ (e).message;
       failed.push({ key, reason });

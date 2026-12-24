@@ -104,6 +104,20 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  */
 
 /**
+ * @typedef {Object} OnboardingConfig
+ * @property {boolean} [enabled]
+ * @property {boolean} [dry_run] - On unless exactly false. Cards go to `silence_alerts.test_channel`, and approving one creates nothing.
+ * @property {string} channel - Slack channel ID the cards are posted in. They show the client's email, so an internal one.
+ * @property {string[]} approvers - Slack user IDs who can approve, edit and start one, and get the Contra sign-in link.
+ * @property {string[]} team - Slack user IDs added to both channels of every new client.
+ * @property {string} [welcome_sender] - Asked to send the welcome message. The first approver when absent.
+ * @property {string} [dashboard_owner] - Asked to make the dashboard while the bot can't.
+ * @property {boolean} [create_dashboard] - Ask the dashboard to make the project itself. It can't yet, so leave this off.
+ * @property {string} payments_since - YYYY-MM-DD, IST. Contra payments from before this day are ignored.
+ * @property {number} [check_minutes] - How often to look at Contra.
+ */
+
+/**
  * @typedef {Object} Conventions
  * @property {{ name: string, voice: string }} agency
  * @property {{ task_name_format: string, priorities: Record<string, number>, default_priority: string, statuses: string[], default_status: string, qa_statuses?: string[], qa_default_status?: string, project_stage_field?: { id: string, options: Record<string, string> } }} clickup
@@ -119,6 +133,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {ProgressUpdatesConfig} [progress_updates] - Drafts the main client update on the configured days and posts it in each client's internal channel, then reminds the lead designer once at `reminder_hour`. Clients, `dry_run`, `test_channel`, `pause_dates` and timezone all come from `silence_alerts`. Not to be confused with `client_updates`, the older ClickUp-based drafts (off).
  * @property {DailyUpdatesConfig} [daily_updates] - Short Monday/Wednesday/Thursday updates, drafted for approval. Clients, `dry_run`, `test_channel` and `pause_dates` come from `silence_alerts`.
  * @property {ClientSendsConfig} [client_sends] - Who may approve daily updates and call recaps, and which clients really get them.
+ * @property {OnboardingConfig} [onboarding] - A client payment on Contra (or a start by hand) becomes a card, and approving it creates both Slack channels, invites the team and the client, and drafts the welcome.
  * @property {CallRecapsConfig} [call_recaps] - After a client call, posts internal notes and a client-ready recap in that client's internal channel, from the Fireflies and tl;dv notes. Clients, `dry_run` and `test_channel` come from `silence_alerts`; the notes channels from `meeting_transcripts` and `tldv_sales_threads`.
  * @property {{ enabled?: boolean, tldv_channel_id: string, sales_channel_id: string, lookback_days?: number, max_hours_after_call?: number }} [tldv_sales_threads] - Copies each tl;dv call-notes post from `tldv_channel_id` into the thread of the matching PIXELUP Leads "A call was booked" message in `sales_channel_id`. Matched by the lead's name or business in the tl;dv title plus the booked call time; `lookback_days` bounds the #sales history read, `max_hours_after_call` how long after the call the notes may arrive.
  * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
@@ -375,6 +390,7 @@ export function validateConventions(data) {
 
   if (data.silence_alerts !== undefined) problems.push(...silenceAlertProblems(data.silence_alerts, validDays));
   if (data.call_recaps !== undefined) problems.push(...callRecapProblems(data.call_recaps, data));
+  if (data.onboarding !== undefined) problems.push(...onboardingProblems(data.onboarding, data));
   if (data.progress_updates !== undefined) {
     problems.push(...progressUpdateProblems(data.progress_updates, data.silence_alerts, validDays));
   }
@@ -745,6 +761,45 @@ function callRecapProblems(cr, data) {
   }
   for (const field of ['clients', 'dry_run', 'test_channel']) {
     if (cr[field] !== undefined) problems.push(`call_recaps.${field} belongs in silence_alerts, which both use`);
+  }
+  return problems;
+}
+
+/**
+ * Everything wrong with an `onboarding` block.
+ * @param {any} ob
+ * @param {any} data - The whole config: the test channel is set in `silence_alerts`.
+ * @returns {string[]}
+ */
+function onboardingProblems(ob, data) {
+  if (!ob || typeof ob !== 'object' || Array.isArray(ob)) return ['onboarding must be an object when present'];
+  /** @type {string[]} */
+  const problems = [];
+  for (const field of ['enabled', 'dry_run', 'create_dashboard']) {
+    if (ob[field] !== undefined && typeof ob[field] !== 'boolean') {
+      problems.push(`onboarding.${field} must be a boolean when present`);
+    }
+  }
+  if (!/^[CG][A-Z0-9]{8,}$/.test(ob.channel || '')) problems.push('onboarding.channel must be a Slack channel ID');
+  if (ob.dry_run !== false && !data.silence_alerts?.test_channel) {
+    problems.push('onboarding needs silence_alerts.test_channel while dry_run is on');
+  }
+  const isUser = (/** @type {any} */ u) => /^[UW][A-Z0-9]{8,}$/.test(u);
+  for (const field of ['approvers', 'team']) {
+    if (!Array.isArray(ob[field]) || !ob[field].length || !ob[field].every(isUser)) {
+      problems.push(`onboarding.${field} must be a non-empty array of Slack user IDs`);
+    }
+  }
+  for (const field of ['welcome_sender', 'dashboard_owner']) {
+    if (ob[field] !== undefined && !isUser(ob[field])) {
+      problems.push(`onboarding.${field} must be a Slack user ID when present`);
+    }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ob.payments_since || '') || Number.isNaN(Date.parse(ob.payments_since))) {
+    problems.push('onboarding.payments_since must be a date like 2026-12-24');
+  }
+  if (ob.check_minutes !== undefined && !(Number.isInteger(ob.check_minutes) && ob.check_minutes >= 5)) {
+    problems.push('onboarding.check_minutes must be a whole number of at least 5 when present');
   }
   return problems;
 }

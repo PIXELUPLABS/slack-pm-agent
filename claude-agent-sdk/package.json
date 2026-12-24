@@ -6,6 +6,8 @@
   "scripts": {
     "auth:clickup": "node scripts/authorize-mcp.js clickup",
     "auth:fireflies": "node scripts/authorize-mcp.js fireflies",
+    "auth:contra": "node scripts/contra-signin.js",
+    "contra:check": "node scripts/contra-check.js",
     "sync:channels": "node scripts/sync-channel-ids.js",
     "recap:dryrun": "node scripts/meeting-recap-dryrun.js",
     "dashboard-sync": "node scripts/dashboard-sync.js",

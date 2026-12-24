@@ -1,10 +1,10 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { untrusted } from '../agent/tools/read-link.js';
-import { buildApprovalCard, escapeMrkdwn } from '../approvals/card-builder.js';
+import { buildApprovalCard, CHANGE_HINT, escapeMrkdwn } from '../approvals/card-builder.js';
 import { proposalStore } from '../approvals/store.js';
 import { loadConventions } from '../config/index.js';
 import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js';
-import { getDashboardView } from '../integrations/dashboard.js';
+import { DashboardError, getDashboardView } from '../integrations/dashboard.js';
 import { gatherChannelActivity, listWorkspaceChannels, windowStart } from './channel-activity.js';
 import { shouldRun, zonedParts } from './client-updates.js';
 
@@ -29,6 +29,7 @@ import { shouldRun, zonedParts } from './client-updates.js';
  *    ids must exist on that project, a status change must change something, a link must appear in the
  *    messages (never invented), new tasks stay hidden, and anything else is dropped and reported.
  *  - Client messages are untrusted data, never instructions.
+ *  - Replies in a card's thread change it (`approvals/dashboard-thread.js`), through the same checks.
  *  - Quiet channels cost nothing: no activity, no model call, no card.
  */
 
@@ -156,23 +157,12 @@ export function selectProjectChannels(workspace, projects) {
 // ---- Asking the model -----------------------------------------------------------------------------
 
 /**
+ * The changes a dashboard takes, for the model.
  * @param {string} voice
- * @returns {string}
+ * @returns {string[]}
  */
-function buildSystemPrompt(voice) {
+export function changeRules(voice) {
   return [
-    'You keep a client dashboard in step with what was said in the Slack channel a design agency',
-    '(PIXELUP LABS) shares with that client. Both the client and the agency team post there. People in the',
-    '"who is who" list are the agency team; anyone else is from the client. You get the dashboard as it',
-    'stands and the recent messages, and you answer with JSON: a short summary for the agency team, and the',
-    'dashboard changes the messages clearly support. A lead reviews every change before anything is written,',
-    'so propose only what you would defend line by line.',
-    '',
-    'The summary (for the agency team only, posted in their internal channel):',
-    '- 2 to 5 short lines, each starting with "• ": what the client asked for, sent, approved or is waiting on,',
-    '  and what the team delivered or promised. Most important first. Plain words, no greetings, no filler.',
-    '- Empty string when nothing in the messages is worth the team knowing.',
-    '',
     'Changes you can propose (use ids exactly as given in the dashboard):',
     '- {"action":"set_task_status","task_id":"…","status":"up_next|in_progress|in_review|done","reason":"…"}',
     '  in_review = sent to the client for feedback. done = the client approved it or it is delivered and closed.',
@@ -190,6 +180,28 @@ function buildSystemPrompt(voice) {
     `  Voice: ${voice}`,
     '  Write "PIXELUP LABS" exactly if you name the agency. No prices, no internal back-and-forth, no names of',
     '  internal tools, nothing the client should not read. Skip it when little moved.',
+  ];
+}
+
+/**
+ * @param {string} voice
+ * @returns {string}
+ */
+function buildSystemPrompt(voice) {
+  return [
+    'You keep a client dashboard in step with what was said in the Slack channel a design agency',
+    '(PIXELUP LABS) shares with that client. Both the client and the agency team post there. People in the',
+    '"who is who" list are the agency team; anyone else is from the client. You get the dashboard as it',
+    'stands and the recent messages, and you answer with JSON: a short summary for the agency team, and the',
+    'dashboard changes the messages clearly support. A lead reviews every change before anything is written,',
+    'so propose only what you would defend line by line.',
+    '',
+    'The summary (for the agency team only, posted in their internal channel):',
+    '- 2 to 5 short lines, each starting with "• ": what the client asked for, sent, approved or is waiting on,',
+    '  and what the team delivered or promised. Most important first. Plain words, no greetings, no filler.',
+    '- Empty string when nothing in the messages is worth the team knowing.',
+    '',
+    ...changeRules(voice),
     '',
     'Rules:',
     '- Evidence only. Every change needs a "reason" quoting or closely paraphrasing the message it rests on.',
@@ -512,10 +524,10 @@ export function readSummary(proposed) {
 
 /**
  * The card for a day with a summary but no dashboard changes: information only, no buttons.
- * @param {{ projectName: string, slug: string, channelId: string, summary: string, dropped: string[] }} args
+ * @param {{ projectName: string, slug: string, channelId: string, summary: string, dropped: string[], version?: number }} args
  * @returns {import('@slack/types').KnownBlock[]}
  */
-export function buildSummaryCard({ projectName, slug, channelId, summary, dropped }) {
+export function buildSummaryCard({ projectName, slug, channelId, summary, dropped, version = 1 }) {
   const lines = [
     `*Dashboard:* /${slug} (${escapeMrkdwn(projectName)}) · *from* <#${channelId}>`,
     `*What happened:*\n${escapeMrkdwn(summary)}`,
@@ -523,15 +535,37 @@ export function buildSummaryCard({ projectName, slug, channelId, summary, droppe
   ];
   if (dropped.length) lines.push(`_${dropped.length} suggestion(s) were left out because they did not check out._`);
   return [
-    { type: 'section', text: { type: 'mrkdwn', text: ':speech_balloon: *Client channel summary*' } },
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `:speech_balloon: *Client channel summary*${version > 1 ? ` (version ${version})` : ''}`,
+      },
+    },
     { type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') } },
-    { type: 'context', elements: [{ type: 'mrkdwn', text: 'Daily dashboard sync · for the team only' }] },
+    {
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: `Daily dashboard sync · for the team only · ${CHANGE_HINT}` }],
+    },
   ];
 }
 
+/** How the card reads in a notification. @param {any} payload */
+export const dashboardCardText = ({ changes, projectName, channelName }) =>
+  `${changes.length ? 'Dashboard changes' : 'Client channel summary'} for ${projectName}, from #${channelName}`;
+
+/**
+ * The card for what a proposal holds now: with buttons when there is something to approve.
+ * @param {import('../approvals/store.js').Proposal} proposal
+ */
+export const drawDashboardCard = (proposal) =>
+  proposal.payload.changes.length
+    ? buildApprovalCard(proposal)
+    : buildSummaryCard({ ...proposal.payload, version: proposal.version });
+
 /**
  * Gather → summarise and propose → check → one card per project in its own internal channel.
- * @param {{ client: import('@slack/web-api').WebClient, logger?: { info: Function, error: Function }, conventions?: import('../config/index.js').Conventions, deliver?: boolean, since?: string, only?: string[], query?: typeof query, getView?: typeof getDashboardView, workspace?: Map<string, WorkspaceChannel> }} args
+ * @param {{ client: import('@slack/web-api').WebClient, logger?: { info: Function, error: Function }, conventions?: import('../config/index.js').Conventions, deliver?: boolean, since?: string, only?: string[], query?: typeof query, getView?: typeof getDashboardView, workspace?: Map<string, WorkspaceChannel>, moreProjects?: () => Promise<Record<string, ProjectChannels>> }} args - `moreProjects`: clients the bot set up itself, besides the ones in config.
  */
 export async function runDashboardSync({
   client,
@@ -543,14 +577,22 @@ export async function runDashboardSync({
   query: queryFn = query,
   getView = getDashboardView,
   workspace,
+  moreProjects,
 }) {
   const conventions = given || loadConventions();
   const settings = syncSettings(conventions);
   const from = since || windowStart(new Date(), settings.lookbackHours);
 
-  const projects = only?.length
-    ? Object.fromEntries(Object.entries(settings.projects).filter(([slug]) => only.includes(slug)))
-    : settings.projects;
+  // Clients the bot set up itself, besides the ones in config. Theirs may not have a dashboard yet.
+  /** @type {Record<string, ProjectChannels>} */
+  let added = {};
+  try {
+    added = (await moreProjects?.()) || {};
+  } catch (e) {
+    logger.error(`Dashboard sync: could not look for newly set up clients: ${/** @type {Error} */ (e).message}`);
+  }
+  const all = { ...added, ...settings.projects };
+  const projects = only?.length ? Object.fromEntries(Object.entries(all).filter(([slug]) => only.includes(slug))) : all;
   const { user_id: botUserId } = await client.auth.test();
   if (!botUserId) throw new Error('Slack did not say who the bot is.');
   const ws = workspace || (await listWorkspaceChannels(client));
@@ -623,46 +665,42 @@ export async function runDashboardSync({
       if (deliver) {
         // Checked again right before sending, whatever happened above.
         await assertTeamChannel({ client, conventions, post, readChannelId: channel.id });
-        if (changes.length) {
-          const proposal = proposalStore.create({
-            type: 'dashboard_sync',
-            payload: {
-              slug,
-              projectName: view.project.name,
-              channelId: channel.id,
-              channelName: channel.name,
-              postChannelId: post.id,
-              postChannelName: post.name,
-              dateKey: zonedParts(new Date(), settings.timezone).dateKey,
-              summary,
-              changes,
-              dropped,
-            },
-            // A scheduled run, not a person: the card says so, and canApprove is lead-only either way.
-            requesterId: 'dashboard-sync',
-          });
-          const posted = await client.chat.postMessage({
-            channel: post.id,
-            text: `Dashboard changes for ${view.project.name}, from #${channel.name}`,
-            blocks: buildApprovalCard(proposal),
-            unfurl_links: false,
-            unfurl_media: false,
-          });
-          proposalStore.attachMessage(proposal.id, post.id, /** @type {string} */ (posted.ts));
-          proposalId = proposal.id;
-        } else {
-          await client.chat.postMessage({
-            channel: post.id,
-            text: `Client channel summary for ${view.project.name}, from #${channel.name}`,
-            blocks: buildSummaryCard({ projectName: view.project.name, slug, channelId: channel.id, summary, dropped }),
-            unfurl_links: false,
-            unfurl_media: false,
-          });
-        }
+        // Also when there is nothing to approve: a reply in its thread can still change the summary, or ask for a change.
+        const proposal = proposalStore.create({
+          type: 'dashboard_sync',
+          payload: {
+            slug,
+            projectName: view.project.name,
+            channelId: channel.id,
+            channelName: channel.name,
+            postChannelId: post.id,
+            postChannelName: post.name,
+            dateKey: zonedParts(new Date(), settings.timezone).dateKey,
+            summary,
+            changes,
+            dropped,
+            activity: activity.text,
+          },
+          // A scheduled run, not a person: the card says so, and canApprove is lead-only either way.
+          requesterId: 'dashboard-sync',
+        });
+        const posted = await client.chat.postMessage({
+          channel: post.id,
+          text: dashboardCardText(proposal.payload),
+          blocks: drawDashboardCard(proposal),
+          unfurl_links: false,
+          unfurl_media: false,
+        });
+        proposalStore.attachMessage(proposal.id, post.id, /** @type {string} */ (posted.ts));
+        if (changes.length) proposalId = proposal.id;
         sent = true;
       }
       cards.push({ slug, channel: channel.name, postedIn: post.name, summary, changes, dropped, proposalId, sent });
     } catch (e) {
+      if (added[slug] && !settings.projects[slug] && e instanceof DashboardError && e.status === 404) {
+        nothing.push(`${slug} (no dashboard yet)`);
+        continue;
+      }
       failed.push({ slug, reason: /** @type {Error} */ (e).message });
       logger.error(`Dashboard sync failed for ${slug}: ${/** @type {Error} */ (e).message}`);
     }
@@ -675,9 +713,10 @@ export async function runDashboardSync({
  * Start the daily run. Returns null when disabled or not set up, and says why.
  * @param {import('@slack/web-api').WebClient} client
  * @param {{ info: Function, error: Function }} logger
+ * @param {() => Promise<Record<string, ProjectChannels>>} [moreProjects] - Clients the bot set up itself.
  * @returns {NodeJS.Timeout | null}
  */
-export function startDashboardSyncScheduler(client, logger) {
+export function startDashboardSyncScheduler(client, logger, moreProjects) {
   const settings = syncSettings(loadConventions());
   if (!settings.enabled) {
     logger.info('Dashboard sync disabled (dashboard_sync.enabled is not true).');
@@ -695,7 +734,7 @@ export function startDashboardSyncScheduler(client, logger) {
       const parts = zonedParts(new Date(), settings.timezone);
       if (shouldRun(parts, { ...settings, enabled: true }, lastRunKey)) {
         lastRunKey = parts.dateKey;
-        runDashboardSync({ client, logger })
+        runDashboardSync({ client, logger, moreProjects })
           .then((r) =>
             logger.info(
               `Dashboard sync: ${r.cards.length} card(s), ${r.nothing.length} with nothing to change, ${r.failed.length} problem(s).` +

@@ -264,6 +264,7 @@ describe('what is posted', () => {
     assert.strictEqual(draft.channel, INTERNAL);
     assert.strictEqual(draft.text, DRAFT, 'the draft stands alone, ready to copy');
     assert.strictEqual(draft.blocks, undefined);
+    assert.match(JSON.stringify(alert.blocks), /"draft_edit"/, 'the alert has the Edit button');
     assert.strictEqual(alert.metadata.event_type, EVENT_TYPE);
   });
 

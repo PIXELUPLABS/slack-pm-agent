@@ -48,4 +48,24 @@ describe('ProposalStore', () => {
     assert.ok(store.get(second.id));
     assert.ok(store.get(third.id));
   });
+
+  it('finds the cards waiting in a thread: the one that started it and the ones in it', () => {
+    const store = new ProposalStore();
+    const make = (/** @type {string} */ ts, /** @type {string} */ thread = '', channel = 'C1') => {
+      const p = store.create({ type: 'task', payload: {}, requesterId: 'U1' });
+      store.attachMessage(p.id, channel, ts, thread || undefined);
+      return p.id;
+    };
+    const root = make('1.0');
+    const inside = make('1.5', '1.0');
+    const closed = make('1.6', '1.0');
+    make('2.0');
+    make('1.0', '', 'C2');
+    store.setStatus(closed, 'replaced');
+    assert.deepStrictEqual(
+      store.waitingIn('C1', '1.0').map((p) => p.id),
+      [root, inside],
+    );
+    assert.deepStrictEqual(store.waitingIn('C1', undefined), []);
+  });
 });

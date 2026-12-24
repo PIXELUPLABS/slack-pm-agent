@@ -34,6 +34,15 @@ describe('classifyClientMessage', () => {
     assert.match(request.messages[0].content, /following up on the homepage changes/);
   });
 
+  it('sends no sampling setting, which Sonnet 5 rejects, and leaves the short answer to the category', async () => {
+    const client = makeAnthropicClient('QUESTION');
+    await classifyClientMessage({ text: 'When is the next call?' }, { client });
+
+    const request = client.messages.create.mock.calls[0].arguments[0];
+    for (const setting of ['temperature', 'top_p', 'top_k']) assert.ok(!(setting in request), setting);
+    assert.deepStrictEqual(request.thinking, { type: 'disabled' });
+  });
+
   it('normalizes surrounding whitespace and category casing', async () => {
     const client = makeAnthropicClient('  no_response_needed\n');
     assert.strictEqual(await classifyClientMessage({ text: 'Thanks!' }, { client }), 'NO_RESPONSE_NEEDED');

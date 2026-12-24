@@ -231,6 +231,8 @@ describe('posting the drafts', () => {
     assert.ok(posts(slack).length === 2 && posts(slack).every((/** @type {any} */ p) => p.channel === TEST_CHANNEL));
     assert.match(posts(slack)[0].text, /^@Fahad Tuesday update for #acme-pixelup is ready\./);
     assert.ok(posts(slack).every((/** @type {any} */ p) => !/<[@#!]/.test(p.text)));
+    assert.match(JSON.stringify(posts(slack)[0].blocks), /"draft_edit"/, 'the note has the Edit button');
+    assert.strictEqual(posts(slack)[1].blocks, undefined, 'the draft stands alone, ready to copy');
   });
 
   it('tags the designer for real in the test channel once test_tags is on', async () => {

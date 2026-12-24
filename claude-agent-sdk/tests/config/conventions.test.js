@@ -307,3 +307,41 @@ describe('helpers', () => {
     assert.ok(!summary.includes('C0ACME'));
   });
 });
+
+describe('onboarding config', () => {
+  const onboarding = {
+    enabled: true,
+    dry_run: false,
+    channel: 'C0SALESTEAM',
+    approvers: ['U0LEADLEAD'],
+    team: ['U0LEADLEAD'],
+    payments_since: '2026-12-24',
+  };
+  const check = (/** @type {any} */ over) => () =>
+    validateConventions({ ...validData(), onboarding: { ...onboarding, ...over } });
+
+  it('accepts a full block, and none at all', () => {
+    assert.doesNotThrow(check({ check_minutes: 10, welcome_sender: 'U0LEADLEAD' }));
+    assert.doesNotThrow(() => validateConventions(validData()));
+  });
+
+  it('names what is wrong', () => {
+    assert.throws(check({ channel: '#sales' }), /onboarding.channel/);
+    assert.throws(check({ approvers: [] }), /onboarding.approvers/);
+    assert.throws(check({ team: ['Daksh'] }), /onboarding.team/);
+    assert.throws(check({ payments_since: 'today' }), /onboarding.payments_since/);
+    assert.throws(check({ check_minutes: 1 }), /onboarding.check_minutes/);
+    assert.throws(check({ dashboard_owner: 'Monesh' }), /onboarding.dashboard_owner/);
+    assert.throws(check({ dry_run: 'no' }), /onboarding.dry_run/);
+    assert.throws(check({ dry_run: true }), /needs silence_alerts.test_channel/);
+  });
+
+  it('is a test run unless dry_run is exactly false', async () => {
+    const { onboardingSettings } = await import('../../approvals/onboarding-record.js');
+    const settings = (/** @type {any} */ ob) =>
+      onboardingSettings(/** @type {any} */ ({ onboarding: ob, silence_alerts: { test_channel: 'C0TESTCHAN' } }));
+    assert.strictEqual(settings({ channel: 'C0SALESTEAM' }).channel, 'C0TESTCHAN');
+    assert.strictEqual(settings({ channel: 'C0SALESTEAM', dry_run: false }).channel, 'C0SALESTEAM');
+    assert.strictEqual(settings(undefined).enabled, false);
+  });
+});

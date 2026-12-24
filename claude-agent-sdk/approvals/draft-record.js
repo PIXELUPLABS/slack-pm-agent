@@ -1,5 +1,14 @@
 import { fetchThreadReplies } from '../agent/tools/slack-read.js';
-import { DAILY_EVENT, DAY_MS, DRAFT_EVENT, dayStart, NIGHT_MS, RECAP_EVENT } from '../schedules/draft-pipeline.js';
+import {
+  DAILY_EVENT,
+  DAY_MS,
+  DRAFT_EVENT,
+  dayStart,
+  NIGHT_MS,
+  RECAP_EVENT,
+  SILENCE_EVENT,
+  UPDATE_EVENT,
+} from '../schedules/draft-pipeline.js';
 
 /**
  * A client draft waiting for approval, as it is kept in Slack: a daily update or a call recap.
@@ -159,6 +168,16 @@ export async function loadDraft({ client, channelId, rootTs, botUserId }) {
 }
 
 /**
+ * A draft the designer sends by hand, or the note above it (`approvals/hand-sent.js`).
+ * @param {any} m
+ * @returns {boolean}
+ */
+export function isHandSent(m) {
+  const { event_type: type, event_payload: payload } = m?.metadata || {};
+  return [UPDATE_EVENT, SILENCE_EVENT].includes(type) && (payload?.kind === 'draft' || payload?.has_draft === true);
+}
+
+/**
  * Is this thread a draft's? One cheap read, for listeners that must stay out of it.
  * @param {{ client: WebClient, channelId: string, rootTs: string }} args
  * @returns {Promise<boolean>}
@@ -171,7 +190,7 @@ export async function isDraftThread({ client, channelId, rootTs }) {
     include_all_metadata: true,
   });
   const root = /** @type {any} */ (res.messages || []).find((/** @type {any} */ m) => m.ts === rootTs);
-  return versionOf(root, root?.user) !== null;
+  return versionOf(root, root?.user) !== null || isHandSent(root);
 }
 
 // ---- What it looks like ---------------------------------------------------------------------------
@@ -202,6 +221,7 @@ export function draftBlocks({ intro, text = '', notes = [], buttons = null }) {
                     },
                   ]
                 : []),
+              { type: 'button', action_id: 'draft_edit', text: { type: 'plain_text', text: 'Edit' } },
               { type: 'button', action_id: 'draft_reject', text: { type: 'plain_text', text: 'Reject' } },
             ],
           },

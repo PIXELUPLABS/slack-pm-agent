@@ -35,8 +35,16 @@ export function warningsFor(text, otherNames) {
  */
 export function exactText(reply, nameOf) {
   const match = String(reply || '').match(EXACT_TEXT);
-  if (!match) return null;
-  const given = reply.slice(match[0].length).trim();
+  return match && withoutTags(reply.slice(match[0].length).trim(), nameOf);
+}
+
+/**
+ * A person's own words for a client, as they are, except that nothing in them may ping anyone.
+ * @param {string} given
+ * @param {(userId: string) => string} nameOf
+ * @returns {{ text: string, untagged: boolean }}
+ */
+export function withoutTags(given, nameOf) {
   const text = given
     .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => nameOf(id))
     .replace(/<![^>]*>/g, '')

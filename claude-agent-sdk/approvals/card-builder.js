@@ -28,6 +28,13 @@ export function escapeMrkdwn(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** On every card that takes changes. */
+export const CHANGE_HINT = 'reply in this thread to change it';
+
+/** @param {import('./store.js').Proposal} proposal */
+const headingOf = ({ type, version }) =>
+  `${HEADINGS[type] || ':clipboard: Proposal'}${version > 1 ? ` (version ${version})` : ''}`;
+
 /**
  * @param {import('./store.js').Proposal} proposal
  * @returns {string}
@@ -181,7 +188,10 @@ export function buildApprovalCard(proposal) {
   return [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: `${HEADINGS[proposal.type] || ':clipboard: Proposal'} — *awaiting approval*` },
+      text: {
+        type: 'mrkdwn',
+        text: `${headingOf(proposal)} — *awaiting approval*`,
+      },
     },
     {
       type: 'section',
@@ -212,13 +222,34 @@ export function buildApprovalCard(proposal) {
         {
           type: 'mrkdwn',
           // A scheduled card has no person behind it, and a mention in a channel would ping someone.
-          text:
+          text: [
             proposal.type === 'dashboard_sync'
-              ? 'Daily dashboard sync · only a lead can approve · nothing is written until approved'
-              : `Requested by <@${proposal.requesterId}> · nothing is written until approved`,
+              ? 'Daily dashboard sync · only a lead can approve'
+              : `Requested by <@${proposal.requesterId}>`,
+            'nothing is written until approved',
+            CHANGE_HINT,
+          ].join(' · '),
         },
       ],
     },
+  ];
+}
+
+/**
+ * What is left of a card once a changed version took its place: what it said, and no buttons.
+ * @param {import('./store.js').Proposal} proposal
+ * @returns {import('@slack/types').KnownBlock[]}
+ */
+export function buildReplacedCard(proposal) {
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `${headingOf(proposal)} — *changed: version ${proposal.version + 1} is in this thread*`,
+      },
+    },
+    { type: 'section', text: { type: 'mrkdwn', text: summarizePayload(proposal) } },
   ];
 }
 
@@ -237,7 +268,7 @@ export function buildResolvedCard(proposal, result) {
   const blocks = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: `${HEADINGS[proposal.type] || ':clipboard: Proposal'} — ${icon} *${verb}*` },
+      text: { type: 'mrkdwn', text: `${headingOf(proposal)} — ${icon} *${verb}*` },
     },
     {
       type: 'section',

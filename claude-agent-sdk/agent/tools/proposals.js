@@ -2,6 +2,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
 import { buildApprovalCard } from '../../approvals/card-builder.js';
+import { canChange, postNewVersion } from '../../approvals/proposal-versions.js';
 import { buildRegistration } from '../../approvals/registration.js';
 import {
   applyDueDatePriorities,
@@ -145,15 +146,34 @@ async function maybeAlertUnregisteredClient({ client, conventions, requesterId, 
  * @returns {any[]}
  */
 export function createProposalTools(deps, conventions) {
+  // The cards that were waiting in this thread when the person wrote. Ones posted while answering don't count.
+  const waiting = proposalStore.waitingIn(deps.channelId, deps.threadTs);
+
   /**
+   * @param {string | undefined} replaces - The card this one takes the place of, "none", or nothing.
    * @param {import('../../approvals/store.js').ProposalType} type
    * @param {any} payload
    * @param {string} [clientKey]
    * @param {string} [targetChannelId] - Defaults to the current thread.
    * @returns {Promise<{ content: [{ type: 'text', text: string }] }>}
    */
-  async function postProposal(type, payload, clientKey, targetChannelId) {
-    const channel = targetChannelId || deps.channelId;
+  async function postProposal(replaces, type, payload, clientKey, targetChannelId) {
+    const sameType = waiting.filter((p) => p.type === type && proposalStore.get(p.id)?.status === 'pending');
+    if (!replaces && sameType.length) {
+      return asResult(
+        `Nothing posted yet. This thread already has a card like this waiting (${sameType.map((p) => p.id).join(', ')}). ` +
+          'If you are changing it, call this again with "replaces" set to its id. If this is something separate, set ' +
+          '"replaces" to "none".',
+      );
+    }
+    const old = replaces && replaces !== 'none' ? waiting.find((p) => p.id === replaces) : undefined;
+    if (replaces && replaces !== 'none' && (!old || old.type !== type)) {
+      return asResult(`Nothing posted: "${replaces}" is not a waiting ${type} card in this thread.`);
+    }
+    if (old && !canChange(old, deps.userId, conventions)) {
+      return asResult('Nothing posted: only someone on the team can change this card.');
+    }
+    const channel = old?.channelId || targetChannelId || deps.channelId;
     // Hard rule: no bot messages in client channels — refuse in code even if
     // something upstream slipped through. Resolved by channel name and
     // fail-closed, so an unmapped or brand-new client channel is still refused.
@@ -178,6 +198,14 @@ export function createProposalTools(deps, conventions) {
           `to register them. Registered clients: ${Object.keys(conventions.clients).join(', ')}`,
       );
     }
+    if (old) {
+      const next = await postNewVersion({ client: deps.client, old, payload, clientKey });
+      return asResult(
+        next
+          ? `Proposal posted for approval (id ${next.id}), as version ${next.version}. The old card is closed. Nothing is written until it is approved.`
+          : 'Nothing posted: that card was approved, rejected or changed in the meantime. Tell them to look at it.',
+      );
+    }
     const proposal = proposalStore.create({ type, payload, requesterId: deps.userId, clientKey });
     const posted = await deps.client.chat.postMessage({
       channel,
@@ -185,9 +213,21 @@ export function createProposalTools(deps, conventions) {
       text: 'Proposal awaiting approval',
       blocks: buildApprovalCard(proposal),
     });
-    proposalStore.attachMessage(proposal.id, /** @type {string} */ (posted.channel), /** @type {string} */ (posted.ts));
+    proposalStore.attachMessage(
+      proposal.id,
+      /** @type {string} */ (posted.channel),
+      /** @type {string} */ (posted.ts),
+      channel === deps.channelId ? deps.threadTs : undefined,
+    );
     return asResult(`Proposal posted for approval (id ${proposal.id}). Nothing is written until it is approved.`);
   }
+
+  const replaces = z
+    .string()
+    .optional()
+    .describe(
+      'Only when a card already waits in this thread: its id to change that card, or "none" for a separate one.',
+    );
 
   const taskSchema = {
     client_key: z.string().describe('Client key from conventions.'),
@@ -219,6 +259,7 @@ export function createProposalTools(deps, conventions) {
           'and URLs exactly as read_channel_messages reported them (a "label: url" form is fine). They are attached ' +
           'to the ClickUp task description.',
       ),
+    replaces,
   };
 
   const proposeTask = tool(
@@ -240,6 +281,7 @@ export function createProposalTools(deps, conventions) {
       time_estimate_minutes,
       source_quote,
       reference_urls,
+      replaces,
     }) => {
       const resolvedStage = resolveStage(conventions, stage);
       if (stage && !resolvedStage) {
@@ -255,6 +297,7 @@ export function createProposalTools(deps, conventions) {
         );
       }
       return postProposal(
+        replaces,
         'task',
         {
           clientKey: client_key,
@@ -310,8 +353,9 @@ export function createProposalTools(deps, conventions) {
           }),
         )
         .min(1),
+      replaces,
     },
-    ({ updates }) => {
+    ({ updates, replaces }) => {
       const adjustedUpdates = [];
       for (const { task_id, task_name, fields, assignee_slack_ids, unassign } of updates) {
         // Weekend dates snap per the agency calendar rule before the card renders.
@@ -361,7 +405,7 @@ export function createProposalTools(deps, conventions) {
           assigneeNames: (assignee_slack_ids || []).map((id) => conventions.users[id]?.name).filter(Boolean),
         });
       }
-      return postProposal('task_update', { updates: adjustedUpdates });
+      return postProposal(replaces, 'task_update', { updates: adjustedUpdates });
     },
   );
 
@@ -381,8 +425,9 @@ export function createProposalTools(deps, conventions) {
           }),
         )
         .min(1),
+      replaces,
     },
-    ({ client_key, tasks }) => {
+    ({ client_key, tasks, replaces }) => {
       // No QA list mapped → don't propose; instruct the human workflow instead
       // (a lead duplicates the demo QA board in ClickUp, config gets the ID).
       const clientConfig = conventions.clients[client_key];
@@ -396,7 +441,7 @@ export function createProposalTools(deps, conventions) {
           ),
         );
       }
-      return postProposal('qa_tasks', { clientKey: client_key, tasks }, client_key);
+      return postProposal(replaces, 'qa_tasks', { clientKey: client_key, tasks }, client_key);
     },
   );
 
@@ -421,8 +466,9 @@ export function createProposalTools(deps, conventions) {
           }),
         )
         .min(1),
+      replaces,
     },
-    ({ client_key, tasks }) => {
+    ({ client_key, tasks, replaces }) => {
       // Permission gate lives in code (config role), not in the prompt.
       if (!isLead(conventions, deps.userId)) {
         return Promise.resolve(asResult('Only leads can trigger project scaffolding.'));
@@ -446,7 +492,7 @@ export function createProposalTools(deps, conventions) {
       // Priorities are a deterministic agency rule (closest due date urgent,
       // second high, rest low) — applied in code, not model judgment.
       applyDueDatePriorities(tasks2);
-      return postProposal('scaffold', { clientKey: client_key, tasks: tasks2 }, client_key);
+      return postProposal(replaces, 'scaffold', { clientKey: client_key, tasks: tasks2 }, client_key);
     },
   );
 
@@ -456,13 +502,14 @@ export function createProposalTools(deps, conventions) {
     {
       client_key: z.string(),
       draft: z.string().describe('The full update text, written in the agency voice.'),
+      replaces,
     },
-    ({ client_key, draft }) => {
+    ({ client_key, draft, replaces }) => {
       if (!isLead(conventions, deps.userId)) {
         return Promise.resolve(asResult('Only leads can trigger client-facing drafts.'));
       }
       const draftsChannel = conventions.channels.drafts_channel_id || undefined;
-      return postProposal('client_update', { clientKey: client_key, draft }, client_key, draftsChannel);
+      return postProposal(replaces, 'client_update', { clientKey: client_key, draft }, client_key, draftsChannel);
     },
   );
 
@@ -471,8 +518,9 @@ export function createProposalTools(deps, conventions) {
     'Register a new client: code finds their ClickUp folder/lists and Slack channels ({key}-pixelup, {key}-internal) and proposes the config entry. Leads only.',
     {
       client_name: z.string().describe('Client name matching their ClickUp folder, e.g. "Marker".'),
+      replaces,
     },
-    async ({ client_name }) => {
+    async ({ client_name, replaces }) => {
       // Permission gate lives in code (config role), not in the prompt.
       if (!isLead(conventions, deps.userId)) {
         return asResult('Only leads can register clients.');
@@ -486,7 +534,7 @@ export function createProposalTools(deps, conventions) {
         if (conventions.clients[clientKey]) {
           return asResult(`Client "${clientKey}" is already registered.`);
         }
-        return postProposal('client_registration', { clientKey, entry, notes });
+        return postProposal(replaces, 'client_registration', { clientKey, entry, notes });
       } catch (e) {
         return asResult(/** @type {Error} */ (e).message);
       }
@@ -500,8 +548,9 @@ export function createProposalTools(deps, conventions) {
     {
       title: z.string().max(120).describe('Short, specific summary of the idea.'),
       description: z.string().optional().describe('The idea in more detail: what process, what it would save.'),
+      replaces,
     },
-    ({ title, description }) => {
+    ({ title, description, replaces }) => {
       if (!conventions.internal_lists?.automation_ideas) {
         return Promise.resolve(
           asResult(
@@ -510,7 +559,7 @@ export function createProposalTools(deps, conventions) {
           ),
         );
       }
-      return postProposal('automation_idea', { title, description });
+      return postProposal(replaces, 'automation_idea', { title, description });
     },
   );
 
@@ -542,8 +591,9 @@ export function createProposalTools(deps, conventions) {
           'Slack file IDs (the "id: F…" values shown for files shared in this thread) for every screenshot ' +
             'or image the reporter attached. They are uploaded as attachments on the ClickUp task.',
         ),
+      replaces,
     },
-    ({ kind, title, description, screenshot_file_ids }) => {
+    ({ kind, title, description, screenshot_file_ids, replaces }) => {
       const list = conventions.internal_lists?.pm_agent_issues;
       if (!list) {
         return Promise.resolve(
@@ -558,7 +608,7 @@ export function createProposalTools(deps, conventions) {
           asResult(`"${kind}" has no tag mapping — add internal_lists.pm_agent_issues.kinds.${kind} in config.`),
         );
       }
-      return postProposal('pm_agent_issue', {
+      return postProposal(replaces, 'pm_agent_issue', {
         kind,
         title,
         description,
@@ -576,9 +626,11 @@ export function createProposalTools(deps, conventions) {
       task_name: z.string().optional().describe('Task name, shown on the approval card.'),
       destination_client_key: z.string().describe('Client whose list the task should move into.'),
       to_qa_list: z.boolean().optional().describe("Move into the client's QA list instead of the engagement list."),
+      replaces,
     },
-    ({ task_id, task_name, destination_client_key, to_qa_list }) =>
+    ({ task_id, task_name, destination_client_key, to_qa_list, replaces }) =>
       postProposal(
+        replaces,
         'task_move',
         { taskId: task_id, taskName: task_name, destClientKey: destination_client_key, toQa: Boolean(to_qa_list) },
         destination_client_key,
@@ -595,8 +647,9 @@ export function createProposalTools(deps, conventions) {
       markdown: z.string().describe('Canvas content in Markdown.'),
       mode: z.enum(['replace', 'append', 'prepend']).optional().describe('Default replace.'),
       title: z.string().optional().describe('Canvas title — used only when creating a new canvas.'),
+      replaces,
     },
-    async ({ channel, markdown, mode, title }) => {
+    async ({ channel, markdown, mode, title, replaces }) => {
       const resolved = resolveChannelArg(conventions, channel);
       let channelId = resolved.id;
       if (!channelId && resolved.lookupName) {
@@ -611,7 +664,7 @@ export function createProposalTools(deps, conventions) {
           `Refused: the bot never creates or edits canvases in client channels (${canvasTarget.reason}).`,
         );
       }
-      const result = await postProposal('canvas_update', {
+      const result = await postProposal(replaces, 'canvas_update', {
         channelId,
         channelLabel: channel,
         markdown,
@@ -654,8 +707,9 @@ export function createProposalTools(deps, conventions) {
         .string()
         .optional()
         .describe('Post as a reply in this existing thread instead of as a new channel message.'),
+      replaces,
     },
-    async ({ channel, text, mention_slack_ids, thread_ts }) => {
+    async ({ channel, text, mention_slack_ids, thread_ts, replaces }) => {
       const resolved = resolveChannelArg(conventions, channel);
       let channelId = resolved.id;
       if (!channelId && resolved.lookupName) {
@@ -674,7 +728,7 @@ export function createProposalTools(deps, conventions) {
         return asResult('Refused: the message is empty once channel-wide pings are removed.');
       }
       const mentions = renderMentions(mention_slack_ids, conventions);
-      return postProposal('channel_message', {
+      return postProposal(replaces, 'channel_message', {
         channelId,
         channelLabel: channel,
         text: body.text,
@@ -686,7 +740,75 @@ export function createProposalTools(deps, conventions) {
     },
   );
 
+  const proposeClientChannels = tool(
+    'propose_client_channels',
+    "Ask for a client's Slack channels to be made, named our way: #<short name>-internal for the team and " +
+      '#<short name>-pixelup shared with the client. Or for the full setup of a new client. Posts a card in the ' +
+      'onboarding channel; code makes the channels after an approver taps Approve. Open to the whole team.',
+    {
+      client_name: z.string().max(80).describe('As the client writes it, e.g. "Acme Labs".'),
+      what: z
+        .enum(['channels', 'internal_only', 'client_only', 'full_setup'])
+        .describe(
+          'channels = both channels with the team in them (use this when they just ask for channels). internal_only / ' +
+            'client_only = just that one. full_setup = both channels, plus the Slack Connect invite to the client, ' +
+            'the dashboard and the welcome draft.',
+        ),
+      short_name: z
+        .string()
+        .max(60)
+        .optional()
+        .describe('Only if they gave one: lowercase letters, numbers, dashes, without "-internal" or "-pixelup".'),
+      website: z.string().max(200).optional(),
+      contact_email: z.string().max(200).optional().describe("The client's contact, exactly as they wrote it."),
+      designer_slack_ids: z.array(z.string()).max(10).optional().describe('Slack IDs, only of designers they named.'),
+    },
+    async ({ client_name, what, short_name, website, contact_email, designer_slack_ids }) => {
+      // Loaded here: at the top it would be a circle, since the schedules it uses import the agent.
+      const { askForChannels } = await import('../../approvals/onboarding.js');
+      const { channelNames, channelsOf, onboardingSettings } = await import('../../approvals/onboarding-record.js');
+      const result = await askForChannels({
+        client: deps.client,
+        conventions,
+        userId: deps.userId,
+        typed: {
+          name: client_name,
+          key: short_name || '',
+          website: website || '',
+          email: contact_email || '',
+          designers: designer_slack_ids || [],
+          just: /** @type {const} */ ({
+            channels: 'both',
+            internal_only: 'internal',
+            client_only: 'client',
+            full_setup: '',
+          })[what],
+        },
+      });
+      if ('problems' in result) {
+        return asResult(`Nothing posted. ${[...new Set(Object.values(result.problems))].join(' ')}`);
+      }
+      const { channelId, ts, record } = result.card;
+      const names = channelNames(record.key);
+      const made = channelsOf(record)
+        .map((kind) => `#${names[kind]}`)
+        .join(' and ');
+      const link = await deps.client.chat.getPermalink({ channel: channelId, message_ts: ts }).then(
+        (r) => r.permalink,
+        () => '',
+      );
+      const { approvers } = onboardingSettings(conventions);
+      return asResult(
+        `Card posted in <#${channelId}>${link ? `: ${link}` : ''}, for ${made}. Nothing is made until ` +
+          `${approvers.map((id) => conventions.users[id]?.name || 'an approver').join(' or ')} approves it. ` +
+          'They can change it by replying in its thread. Approving does all of it, so there is no next step to propose.' +
+          (record.test ? ' New client setup is in test mode, so approving it will not make anything yet. Say so.' : ''),
+      );
+    },
+  );
+
   return [
+    proposeClientChannels,
     proposeTask,
     proposeTaskUpdate,
     proposeTaskMove,

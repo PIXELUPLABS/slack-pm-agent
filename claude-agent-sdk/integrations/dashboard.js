@@ -10,7 +10,9 @@
  * `key`; sending the same key again answers with the first result instead of making the change twice, so
  * a retried approval can never double-post.
  *
- * Only the approval executor writes through here. The scheduled sync reads, and the agent never sees this.
+ * `createDashboardProject` is a third, not there yet on the dashboard's side.
+ *
+ * Only the approval executor and an approved onboarding write through here. The scheduled sync reads, and the agent never sees this.
  */
 
 const DEFAULT_URL = 'https://client-dashboard.design-eb6.workers.dev';
@@ -149,4 +151,24 @@ export async function runDashboardAction(slug, change, { key, approvedBy, ...opt
   const body = { ...change, key, ...(approvedBy ? { approved_by: approvedBy } : {}) };
   const json = await call({ method: 'POST', slug, body, ...options });
   return { id: json.id, duplicate: Boolean(json.duplicate) };
+}
+
+/**
+ * Make a new project's dashboard, with the client's short name as its link.
+ *
+ * THE DASHBOARD CAN'T DO THIS YET. It is what the bot will send once it can, and it stays off until
+ * `onboarding.create_dashboard` is true. Until then false comes back, and a person makes the dashboard.
+ * @param {string} slug
+ * @param {{ name: string, website: string }} project
+ * @param {{ key: string, approvedBy?: string, env?: NodeJS.ProcessEnv, fetch?: typeof fetch }} options
+ * @returns {Promise<boolean>} False when the dashboard doesn't know how.
+ */
+export async function createDashboardProject(slug, { name, website }, options) {
+  try {
+    await runDashboardAction(slug, { action: 'create_project', client_name: name, website }, options);
+    return true;
+  } catch (e) {
+    if (e instanceof DashboardError && [400, 404, 405, 501].includes(e.status)) return false;
+    throw e;
+  }
 }

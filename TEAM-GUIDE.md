@@ -29,10 +29,12 @@ The bot finds the client's message, drafts the task (title, priority, due date, 
 
 **Daily updates & call recaps** — on Monday, Wednesday and Thursday at 9 PM, a short client update appears in the client's internal channel with Approve and Reject. The lead designer, Arjun or Daksh can approve it, and the bot then sends that exact text to the client. After a client call recorded in tl;dv, the notes and a client recap appear there too; only the lead designer can approve the recap. To change a draft, reply in its thread. Tuesday and Friday updates have no button: the lead designer copies and sends those.
 
+**New clients** — when a new client pays on Contra, the bot posts a card for Arjun and Daksh. They can also start one from the Home tab with **Set up a new client**. Once they approve, the bot creates `#client-internal` and `#client-pixelup`, adds the team, invites the client, and drafts the welcome message in the internal channel. A person sends it.
+
 ## Approvals
 
 - **Task cards** — approved by whoever requested it, or any lead.
-- **Project scaffolds & client update drafts** — leads only.
+- **Project scaffolds, client update drafts & new clients** — leads only.
 - Card looks wrong? **Reject it and rephrase your request** — nothing was written, so there's nothing to undo.
 
 ## Tips
