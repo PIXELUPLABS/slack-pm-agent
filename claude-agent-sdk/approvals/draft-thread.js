@@ -738,6 +738,7 @@ async function tend(d, draft) {
     return;
   }
   await answerReplies(d, draft);
+  if (!d.sends.reminder) return;
   const reminded = draft.messages.some((m) => m.metadata?.event_payload?.kind === 'reminder');
   if (d.now() < remind_at || reminded) return;
   await say(d, draft, await reminderText(d, draft, ''), { kind: 'reminder' });

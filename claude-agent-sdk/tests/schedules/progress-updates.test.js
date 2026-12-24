@@ -130,6 +130,14 @@ describe('when updates go out', () => {
     assert.strictEqual(due('2026-12-26 00:00'), null, 'nothing went out on the pause date');
   });
 
+  it('has nothing due at midnight when the follow-up is off, and still drafts until then', () => {
+    const off = updateSettings(conventionsOf({}, { ...ON, reminder: false }));
+    assert.strictEqual(duePhase(ist('2026-12-22 23:59'), off, settings)?.phase, 'drafts');
+    for (const when of ['2026-12-23 00:00', '2026-12-23 01:59']) {
+      assert.strictEqual(duePhase(ist(when), off, settings), null, when);
+    }
+  });
+
   it('does nothing unless switched on', () => {
     const off = updateSettings(conventionsOf({}, { enabled: false }));
     assert.strictEqual(duePhase(ist('2026-12-22 21:00'), off, settings), null);
@@ -570,6 +578,7 @@ describe('progress_updates settings', () => {
     assert.match(problemsWith({ days: ['someday'] }), /invalid day/);
     assert.match(problemsWith({ hour: 25 }), /hour/);
     assert.match(problemsWith({ hour: 17, reminder_hour: 17 }), /reminder_hour must be after hour/);
+    assert.match(problemsWith({ reminder: 'no' }), /progress_updates\.reminder must be a boolean/);
     assert.match(problemsWith({ dry_run: false }), /belongs in silence_alerts/);
     assert.match(problemsWith(ON, { silence_alerts: undefined }), /needs silence_alerts/);
   });

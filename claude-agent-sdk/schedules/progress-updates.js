@@ -75,6 +75,7 @@ export function updateSettings(conventions) {
     days: cfg.days || ['tuesday', 'friday'],
     hour: cfg.hour ?? 21,
     minute: cfg.minute ?? 0,
+    reminder: cfg.reminder !== false,
     reminderHour: cfg.reminder_hour ?? 24,
     lookbackDays: cfg.lookback_days ?? 28,
   };
@@ -97,9 +98,10 @@ export function isUpdateDay(parts, updates, settings) {
 
 /**
  * What is due at this moment, and for which day: the drafts, the reminder, or nothing. A reminder at
- * midnight (`reminder_hour` 24) belongs to the day that just ended, so yesterday is looked at too.
+ * midnight (`reminder_hour` 24) belongs to the day that just ended, so yesterday is looked at too. With
+ * `reminder` off there is none.
  * @param {number} nowMs
- * @param {Pick<UpdateSettings, 'enabled' | 'days' | 'hour' | 'minute' | 'reminderHour'>} updates
+ * @param {Pick<UpdateSettings, 'enabled' | 'days' | 'hour' | 'minute' | 'reminderHour'> & { reminder?: boolean }} updates
  * @param {{ timezone: string, pauseDates: Set<string> }} settings
  * @returns {{ phase: 'drafts' | 'reminder', dateKey: string } | null}
  */
@@ -110,7 +112,9 @@ export function duePhase(nowMs, updates, settings) {
     const hours = (nowMs - start) / 3_600_000;
     if (!isUpdateDay(day, updates, settings) || hours < updates.hour + updates.minute / 60) continue;
     if (hours < updates.reminderHour) return { phase: 'drafts', dateKey: day.dateKey };
-    if (hours < updates.reminderHour + REMINDER_CATCH_UP_HOURS) return { phase: 'reminder', dateKey: day.dateKey };
+    if (updates.reminder !== false && hours < updates.reminderHour + REMINDER_CATCH_UP_HOURS) {
+      return { phase: 'reminder', dateKey: day.dateKey };
+    }
   }
   return null;
 }
@@ -626,7 +630,7 @@ export function startProgressUpdateScheduler(client, logger) {
   });
   logger.info(
     `Progress updates started (${schedule.days.join('/')} ${schedule.hour}:${String(schedule.minute).padStart(2, '0')}, ` +
-      `follow-up ${schedule.reminderHour === 24 ? 'at midnight' : `${schedule.reminderHour}:00`} ${settings.timezone}, dry run ${settings.dryRun ? 'ON: posting only in the test channel' : 'OFF'}).`,
+      `follow-up ${!schedule.reminder ? 'off' : schedule.reminderHour === 24 ? 'at midnight' : `at ${schedule.reminderHour}:00`}, ${settings.timezone}, dry run ${settings.dryRun ? 'ON: posting only in the test channel' : 'OFF'}).`,
   );
   return handle;
 }

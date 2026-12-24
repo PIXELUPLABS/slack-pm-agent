@@ -276,7 +276,8 @@
   },
   "client_response_watchdog": {
     "enabled": true,
-    "threshold_hours": 8
+    "threshold_hours": 8,
+    "quiet_hours": { "from": 0, "until": 11, "timezone": "Asia/Kolkata" }
   },
   "dashboard_sync": {
     "enabled": true,
@@ -315,7 +316,7 @@
   "silence_alerts": {
     "enabled": true,
     "dry_run": false,
-    "alert_dry_run": true,
+    "alert_dry_run": false,
     "test_channel": "C0BH8R0NY1X",
     "test_tags": true,
     "test_clients": ["pvx"],
@@ -427,6 +428,7 @@
     "days": ["tuesday", "friday"],
     "hour": 21,
     "minute": 0,
+    "reminder": false,
     "reminder_hour": 24,
     "lookback_days": 28
   },
@@ -464,6 +466,7 @@
       "abundant"
     ],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
+    "reminder": false,
     "reminder_hour": 24,
     "expires_hour": 12
   },
