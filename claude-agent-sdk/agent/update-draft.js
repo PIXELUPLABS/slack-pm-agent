@@ -157,22 +157,25 @@ export function layOutUpdate(answer, { headings, allowedLinks, otherNames, nameO
   const set = (item) => {
     const work = capital(line(item.work).replace(/:$/, ''));
     const parts = list(item.parts)
-      .map((p) => ({
-        name: line(p?.name).replace(/[:.]$/, ''),
-        text: line(p?.text, item.date_from),
-        link: p?.link,
-        icon: PART_ICONS[
-          String(p?.state || '')
-            .toLowerCase()
-            .replace(/[\s-]+/g, '_')
-        ],
-      }))
+      .map((p) => {
+        const state = String(p?.state || '')
+          .toLowerCase()
+          .replace(/[\s-]+/g, '_');
+        return {
+          name: line(p?.name).replace(/[:.]$/, ''),
+          // No icon says it for this one.
+          text: line(p?.text, item.date_from) || (state === 'in_review' ? 'ready for you to review' : ''),
+          link: p?.link,
+          state,
+          icon: PART_ICONS[state],
+        };
+      })
       .filter((p) => p.name);
-    const lost = parts.find((p) => !p.icon);
+    const lost = parts.find((p) => p.icon === undefined);
     if (lost) problems.push(`"${lost.name}" under "${work}" has no state`);
     if (parts.length > MAX_PARTS) problems.push(`it has more than ${MAX_PARTS} lines under "${work}"`);
     // Ready is finished on our side: with them for review counts too.
-    const ready = parts.filter((p) => p.icon === ICONS.done || p.icon === ICONS.inReview).length;
+    const ready = parts.filter((p) => p.state === 'done' || p.state === 'in_review').length;
     const count =
       parts.length > 1 && ready
         ? `: ${ready} of ${parts.length} ${line(item.parts_are).replace(/\.$/, '') || 'ready'}`

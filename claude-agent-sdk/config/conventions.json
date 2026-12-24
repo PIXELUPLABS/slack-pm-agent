@@ -320,7 +320,7 @@
     "test_tags": true,
     "test_clients": ["pvx"],
     "daily_updates_channel": "C0881HC64Q6",
-    "pause_dates": [],
+    "pause_dates": ["2026-12-25"],
     "days": ["monday", "tuesday", "wednesday", "thursday", "friday"],
     "start_hour": 12,
     "end_hour": 21,
@@ -418,7 +418,7 @@
         "client_channel": "C0CPM6DTLQN",
         "internal_channel": "C0CQVF6CWU9",
         "lead_designer": "U0AFB7QV8S0",
-        "active": false
+        "active": true
       }
     }
   },
@@ -460,7 +460,8 @@
       "pvx",
       "final",
       "fuse",
-      "shadeform"
+      "shadeform",
+      "abundant"
     ],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder_hour": 24,

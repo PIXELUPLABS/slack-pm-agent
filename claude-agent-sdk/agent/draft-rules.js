@@ -74,16 +74,17 @@ export const offTone = (text) =>
 
 /**
  * Where a piece of work stands, at the end of its line. Code adds these: whatever the model writes loses its emoji.
+ * What is ready for the client to review has none (Arjun, 2026-12-24).
  */
 export const ICONS = {
   done: ':white_check_mark:',
-  inReview: ':eyes:',
+  inReview: '',
   inProgress: ':hourglass_flowing_sand:',
   next: ':soon:',
 };
 
-/** A line with its icon at the end, where the period was. @param {string} line @param {string} icon */
-export const withIcon = (line, icon) => `${line.replace(/\.$/, '')} ${icon}`;
+/** A line with its icon, if it has one, at the end, where the period was. @param {string} line @param {string} icon */
+export const withIcon = (line, icon) => `${line.replace(/\.$/, '')} ${icon}`.trimEnd();
 
 /** The bold name a line starts with. Slack turns "*Ultra.cc:*" into a broken link, so such a name stays plain. @param {string} name */
 export const label = (name) => (/\.[a-z]{2,}$/i.test(name) ? `${name}:` : `*${name}:*`);

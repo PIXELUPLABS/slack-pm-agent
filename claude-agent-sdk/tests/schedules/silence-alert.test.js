@@ -508,8 +508,10 @@ describe('setup', () => {
         ['Abundant', 'C0CPM6DTLQN', 'C0CQVF6CWU9', 'U0AFB7QV8S0'],
       ],
     );
-    // Its lead designer is not confirmed yet.
-    assert.strictEqual(settings.clients.abundant.active, false);
+    // Whoever gets drafts can also be sent what is approved.
+    const active = Object.keys(settings.clients).filter((key) => settings.clients[key].active);
+    assert.deepStrictEqual(active, Object.keys(settings.clients));
+    assert.deepStrictEqual(conventions.client_sends?.live_clients, active);
     loadConventions({ force: true });
   });
 

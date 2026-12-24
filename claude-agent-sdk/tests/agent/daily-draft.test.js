@@ -54,7 +54,7 @@ describe('the layout', () => {
         'The site is now at 5 of 6 pages in the new style, up from 2 on Friday.',
         '',
         '• Contact page: matches the homepage :white_check_mark:',
-        '• Logo: two options are with you :eyes:',
+        '• Logo: two options are with you',
         '• Blog: the new layout is started :hourglass_flowing_sand:',
         '',
         '*Next:* the copy you sent goes in.',

@@ -5,6 +5,7 @@ import {
   cleanDraftText,
   findClientName,
   forbiddenIn,
+  ICONS,
   label,
   linesAboutClient,
   linksIn,
@@ -103,7 +104,8 @@ describe('the tone of an update', () => {
   });
 
   it('puts the icon at the end of the line, and leaves a name that is an address plain', () => {
-    assert.strictEqual(withIcon('The logo is final.', ':eyes:'), 'The logo is final :eyes:');
+    assert.strictEqual(withIcon('The logo is final.', ':soon:'), 'The logo is final :soon:');
+    assert.strictEqual(withIcon('The logo is with you.', ICONS.inReview), 'The logo is with you', 'none for a review');
     assert.strictEqual(label('Logo'), '*Logo:*');
     assert.strictEqual(label('Ultra.cc'), 'Ultra.cc:');
   });

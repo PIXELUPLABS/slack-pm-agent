@@ -73,7 +73,7 @@ describe('the update format', () => {
         '',
         '*Website pages: 2 of 4 in the new style*',
         '• <https://figma.com/design/shared|Homepage>: rebuilt from the hero down :white_check_mark:',
-        '• Pricing :eyes:',
+        '• Pricing: ready for you to review',
         '• Blog: first draft :hourglass_flowing_sand:',
         '• Contact :soon:',
         '',
@@ -84,7 +84,7 @@ describe('the update format', () => {
         '• *Logo:* <https://figma.com/design/shared|Final files> exported :white_check_mark:',
         '',
         '*Ready for you to review*',
-        '• *Icons:* Two sets are ready :eyes:',
+        '• *Icons:* Two sets are ready',
         '',
         '*In progress*',
         '• Ultra.cc: First draft underway :hourglass_flowing_sand:',
@@ -236,7 +236,7 @@ describe('the update format', () => {
 
   it('asks once for a link when the work it shows has none', () => {
     const { text } = layOutItems(ours('done', 'Logo', 'Drawn.'), ours('in_review', 'Hero', 'Two options.'), NEXT);
-    assert.match(text, /^• \*Hero:\* Two options :eyes:\n\n\*See it here:\* \[add link\]\n\n\*Coming next\*$/m);
+    assert.match(text, /^• \*Hero:\* Two options\n\n\*See it here:\* \[add link\]\n\n\*Coming next\*$/m);
     assert.ok(!layOutItems(LOGO, ours('done', 'Hero', 'Drawn.'), NEXT).text.includes('[add link]'), 'one is enough');
     assert.ok(
       !layOutItems(ours('in_progress', 'Logo', 'Started.'), NEXT).text.includes('[add link]'),
