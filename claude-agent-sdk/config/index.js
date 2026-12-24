@@ -136,7 +136,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {OnboardingConfig} [onboarding] - A client payment on Contra (or a start by hand) becomes a card, and approving it creates both Slack channels, invites the team and the client, and drafts the welcome.
  * @property {CallRecapsConfig} [call_recaps] - After a client call, posts internal notes and a client-ready recap in that client's internal channel, from the Fireflies and tl;dv notes. Clients, `dry_run` and `test_channel` come from `silence_alerts`; the notes channels from `meeting_transcripts` and `tldv_sales_threads`.
  * @property {{ enabled?: boolean, tldv_channel_id: string, sales_channel_id: string, lookback_days?: number, max_hours_after_call?: number }} [tldv_sales_threads] - Copies each tl;dv call-notes post from `tldv_channel_id` into the thread of the matching PIXELUP Leads "A call was booked" message in `sales_channel_id`. Matched by the lead's name or business in the tl;dv title plus the booked call time; `lookback_days` bounds the #sales history read, `max_hours_after_call` how long after the call the notes may arrive.
- * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[] }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message.
+ * @property {{ enabled?: boolean, threshold_hours?: number, ack_emoji?: string[], quiet_hours?: { from: number, until: number, timezone: string } }} [client_response_watchdog] - Nudges the team in a client's internal channel when a client message in their {key}-pixelup channel goes unanswered for threshold_hours; repeats every threshold_hours until a team member replies or reacts with one of ack_emoji (default: thumbs-up / check-mark) on the tracked message. No reminder is posted during `quiet_hours` (whole hours, `from` up to but not including `until`; may run past midnight): one that falls due then waits until they end.
  */
 
 const DEFAULT_PATH = new URL('./conventions.json', import.meta.url);
@@ -301,6 +301,21 @@ export function validateConventions(data) {
           crw.ack_emoji.some((/** @type {any} */ v) => typeof v !== 'string'))
       ) {
         problems.push('client_response_watchdog.ack_emoji must be a non-empty array of strings when present');
+      }
+      if (crw.quiet_hours !== undefined) {
+        const quiet = crw.quiet_hours || {};
+        const validHour = (/** @type {any} */ h) => Number.isInteger(h) && h >= 0 && h <= 23;
+        if (!validHour(quiet.from) || !validHour(quiet.until) || quiet.from === quiet.until) {
+          problems.push(
+            'client_response_watchdog.quiet_hours needs "from" and "until", two different hours from 0 to 23',
+          );
+        }
+        try {
+          if (typeof quiet.timezone !== 'string') throw new Error('missing');
+          new Intl.DateTimeFormat('en-US', { timeZone: quiet.timezone });
+        } catch {
+          problems.push('client_response_watchdog.quiet_hours.timezone must be a valid timezone');
+        }
       }
     }
   }

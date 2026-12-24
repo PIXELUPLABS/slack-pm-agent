@@ -96,6 +96,20 @@ describe('validateConventions', () => {
     assert.deepStrictEqual(validateConventions(data), data);
   });
 
+  it('checks client_response_watchdog.quiet_hours', () => {
+    const withQuiet = (/** @type {any} */ quiet_hours) => {
+      const data = /** @type {any} */ (validData());
+      data.client_response_watchdog = { enabled: true, quiet_hours };
+      return data;
+    };
+    const night = { from: 0, until: 11, timezone: 'Asia/Kolkata' };
+    assert.ok(validateConventions(withQuiet(night)));
+    for (const bad of [null, { ...night, from: 24 }, { ...night, until: 0 }, { from: 0, timezone: 'Asia/Kolkata' }]) {
+      assert.throws(() => validateConventions(withQuiet(bad)), /quiet_hours needs "from" and "until"/);
+    }
+    assert.throws(() => validateConventions(withQuiet({ ...night, timezone: 'IST-ish' })), /quiet_hours\.timezone/);
+  });
+
   it('rejects a non-boolean client_response_watchdog.enabled', () => {
     const data = /** @type {any} */ (validData());
     data.client_response_watchdog = { enabled: 'yes' };

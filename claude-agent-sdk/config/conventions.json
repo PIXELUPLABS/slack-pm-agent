@@ -276,7 +276,8 @@
   },
   "client_response_watchdog": {
     "enabled": true,
-    "threshold_hours": 8
+    "threshold_hours": 8,
+    "quiet_hours": { "from": 0, "until": 11, "timezone": "Asia/Kolkata" }
   },
   "dashboard_sync": {
     "enabled": true,

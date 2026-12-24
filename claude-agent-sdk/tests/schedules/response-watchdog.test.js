@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 // Hermetic: use the test fixture, never the real checked-in conventions.
 process.env.CONVENTIONS_PATH = fileURLToPath(new URL('../fixtures/conventions.json', import.meta.url));
 
-import { resetConventionsCache } from '../../config/index.js';
-import { buildReminderText, checkPendingClientMessages, isDue } from '../../schedules/response-watchdog.js';
+import { loadConventions, resetConventionsCache } from '../../config/index.js';
+import { buildReminderText, checkPendingClientMessages, isDue, isQuiet } from '../../schedules/response-watchdog.js';
 import { pendingClientMessages } from '../../thread-context/index.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -44,6 +44,27 @@ describe('isDue', () => {
     // First seen 20h ago, but alerted only 2h ago — not due again yet.
     assert.strictEqual(isDue({ firstSeenAt: now - 20 * HOUR, lastAlertAt: now - 2 * HOUR }, 8, now), false);
     assert.strictEqual(isDue({ firstSeenAt: now - 20 * HOUR, lastAlertAt: now - 9 * HOUR }, 8, now), true);
+  });
+});
+
+describe('isQuiet', () => {
+  const at = (/** @type {string} */ time) => Date.parse(`2026-12-25T${time}:00+05:30`);
+  const night = { from: 0, until: 11, timezone: 'Asia/Kolkata' };
+
+  it('is quiet from midnight up to 11 AM in the given timezone, and not a minute more', () => {
+    assert.deepStrictEqual(
+      ['23:59', '00:00', '00:01', '10:59', '11:00', '15:00'].map((t) => isQuiet(night, at(t))),
+      [false, true, true, true, false, false],
+    );
+  });
+
+  it('handles hours that run past midnight, and none at all', () => {
+    const late = { from: 22, until: 9, timezone: 'Asia/Kolkata' };
+    assert.deepStrictEqual(
+      ['21:59', '22:00', '03:00', '08:59', '09:00'].map((t) => isQuiet(late, at(t))),
+      [false, true, true, true, false],
+    );
+    assert.strictEqual(isQuiet(undefined, at('00:00')), false);
   });
 });
 
@@ -135,6 +156,41 @@ describe('checkPendingClientMessages', () => {
     await checkPendingClientMessages(client, makeLogger());
     assert.strictEqual(client.chat.postMessage.mock.calls.length, 2);
     assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL)?.alertCount, 2);
+  });
+
+  it('holds a reminder that falls due at midnight until 11 AM, and drops it if the team replies first', async () => {
+    const at = (/** @type {string} */ time) => Date.parse(`2026-12-${time}:00+05:30`);
+    /** @type {any} */ (loadConventions()).client_response_watchdog.quiet_hours = {
+      from: 0,
+      until: 11,
+      timezone: 'Asia/Kolkata',
+    };
+    const waitSince = (/** @type {string} */ time) => {
+      pendingClientMessages.recordClientMessage(EXTERNAL_CHANNEL, {
+        clientKey: 'example-client',
+        messageTs: '1.0',
+        snippet: 'hi',
+      });
+      pendingClientMessages.get(EXTERNAL_CHANNEL).firstSeenAt = at(time);
+    };
+    const client = makeClient();
+    const posts = client.chat.postMessage.mock;
+
+    waitSince('24T16:00');
+    for (const time of ['25T00:00', '25T08:00', '25T10:59']) {
+      await checkPendingClientMessages(client, makeLogger(), at(time));
+      assert.strictEqual(posts.calls.length, 0, time);
+    }
+    await checkPendingClientMessages(client, makeLogger(), at('25T11:00'));
+    assert.strictEqual(posts.calls.length, 1);
+    assert.match(posts.calls[0].arguments[0].text, /waiting \*19h\*/);
+
+    pendingClientMessages.clear();
+    waitSince('25T16:00');
+    await checkPendingClientMessages(client, makeLogger(), at('26T00:30'));
+    pendingClientMessages.clearChannel(EXTERNAL_CHANNEL);
+    await checkPendingClientMessages(client, makeLogger(), at('26T11:00'));
+    assert.strictEqual(posts.calls.length, 1);
   });
 
   it('stops once a team member reply has cleared the pending entry', async () => {
