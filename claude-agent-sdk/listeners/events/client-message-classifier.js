@@ -36,7 +36,8 @@ export async function classifyClientMessage(message, options = {}) {
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: 20,
-    temperature: 0,
+    // Sonnet 5 rejects `temperature`, and thinks unless told not to, which could use up the 20 tokens.
+    thinking: { type: 'disabled' },
     system: SYSTEM_PROMPT,
     messages: [
       {
