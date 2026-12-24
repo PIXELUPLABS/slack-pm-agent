@@ -506,11 +506,12 @@ describe('setup', () => {
         ['Fuse', 'C0BK4EF712N', 'C0BKJHRFXPC', 'U0C4FAYV42J'],
         ['Shadeform', 'C0CMP0XU942', 'C0CN4GLQVPV', 'U0760QB4EGZ'],
         ['Abundant', 'C0CPM6DTLQN', 'C0CQVF6CWU9', 'U0AFB7QV8S0'],
+        ['Chatbase', 'C0CTRRHHFUG', 'C0D0JABQ1DW', 'U0AFB7QV8S0'],
       ],
     );
     // On pause (Arjun, 2026-12-24). Greptile's subscription is a passive one.
     const paused = Object.keys(settings.clients).filter((key) => !settings.clients[key].active);
-    assert.deepStrictEqual(paused, ['greptile', 'shadeform']);
+    assert.deepStrictEqual(paused, ['greptile', 'fuse', 'shadeform']);
     loadConventions({ force: true });
   });
 

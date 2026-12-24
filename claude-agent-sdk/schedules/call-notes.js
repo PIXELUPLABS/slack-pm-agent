@@ -126,9 +126,9 @@ export function readNotes(set) {
  */
 export function matchNoteSets({ sets, conventions, settings, recaps }) {
   // Matched against every active client, so a call with one kept out of a test is not reported as unmatched.
-  const clients = Object.fromEntries(
-    Object.entries(conventions.silence_alerts?.clients || {}).filter(([, c]) => c.active),
-  );
+  const listed = Object.entries(conventions.silence_alerts?.clients || {});
+  const clients = Object.fromEntries(listed.filter(([, c]) => c.active));
+  const paused = Object.fromEntries(listed.filter(([, c]) => !c.active));
   const sales = new RegExp(`\\b(?:${recaps.salesWords.map(squash).filter(Boolean).join('|') || '(?!)'})\\b`, 'i');
   /** @type {ReturnType<typeof matchNoteSets>} */
   const result = { skipped: [], older: [], unnamed: [] };
@@ -144,6 +144,8 @@ export function matchNoteSets({ sets, conventions, settings, recaps }) {
     else if (set.emails.length > 1 && !outsiders) skip('an internal call: nobody from outside was invited');
     else if (found && !settings.clients[found].active) skip('kept out of this test');
     else if (found) set.client = found;
+    // Nothing at all while a client is on pause, not even the short recap of the older list.
+    else if (findCallClient(paused, set)) skip('a client on pause');
     else {
       const older = matchClientForMeeting(conventions, header);
       const channelId = older?.client.internal_channel_id;

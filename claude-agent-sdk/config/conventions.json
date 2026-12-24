@@ -402,7 +402,7 @@
         "client_channel": "C0BK4EF712N",
         "internal_channel": "C0BKJHRFXPC",
         "lead_designer": "U0C4FAYV42J",
-        "active": true,
+        "active": false,
         "aliases": ["Fuse AI"],
         "email_domains": ["tryfuse.ai"]
       },
@@ -420,6 +420,14 @@
         "internal_channel": "C0CQVF6CWU9",
         "lead_designer": "U0AFB7QV8S0",
         "active": true
+      },
+      "chatbase": {
+        "name": "Chatbase",
+        "client_channel": "C0CTRRHHFUG",
+        "internal_channel": "C0D0JABQ1DW",
+        "lead_designer": "U0AFB7QV8S0",
+        "active": true,
+        "email_domains": ["chatbase.co"]
       }
     }
   },
@@ -453,7 +461,7 @@
     "check_minutes": 10
   },
   "client_sends": {
-    "live_clients": ["replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "fuse", "abundant"],
+    "live_clients": ["replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "abundant", "chatbase"],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder": false,
     "reminder_hour": 24,

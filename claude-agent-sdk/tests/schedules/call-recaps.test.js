@@ -300,6 +300,21 @@ describe('which client a call was with', () => {
   });
 });
 
+describe('a client on pause', () => {
+  it('gets no recap, also when it is on the older list, and is not called unmatched', async () => {
+    const slack = workspace({ tldv: [CHECK_IN] });
+    const conventions = /** @type {any} */ (conventionsWith());
+    conventions.silence_alerts.clients.acme.active = false;
+    conventions.clients.acme = { display_name: 'Acme', internal_channel_id: OLDER_INTERNAL };
+    const { recaps, short, unmatched, skipped } = await sweep(slack, '2026-12-19 22:53', { conventions });
+    assert.deepStrictEqual([recaps, short, unmatched, posts(slack)], [[], [], [], []]);
+    assert.deepStrictEqual(
+      skipped.map((s) => s.reason),
+      ['a client on pause'],
+    );
+  });
+});
+
 describe('a client only on the older list', () => {
   const call = tldv('2026-12-19 10:40', 'Crossword &lt;&gt; PIXELUPLABS - Check In');
 
