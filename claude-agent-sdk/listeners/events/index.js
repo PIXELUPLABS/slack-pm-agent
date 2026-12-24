@@ -1,5 +1,6 @@
 import { handleAppHomeOpened } from './app-home-opened.js';
 import { handleAppMentioned } from './app-mentioned.js';
+import { handleCardReply } from './card-replies.js';
 import { handleClientReplyNotice } from './client-reply-notice.js';
 import { handleClientResponseAck, handleClientResponseWatchdog } from './client-response-watchdog.js';
 import { handleDraftReply } from './draft-replies.js';
@@ -28,10 +29,14 @@ export function register(app) {
   // booked" thread in #sales. It filters to the configured tl;dv channel and
   // bot posts only, so it never collides with the listeners above.
   app.event('message', (eventArgs) => handleTldvSalesThread(eventArgs));
-  // Separate message listener: an approver's reply in the thread of a draft
-  // that waits for approval (daily update, call recap). It ignores every
-  // other thread, and handleAppMentioned stays out of these.
+  // Separate message listener: an approver's reply in the thread of a client
+  // draft (daily update, call recap, Tuesday/Friday update, silence draft).
+  // It ignores every other thread, and handleAppMentioned stays out of these.
   app.event('message', (eventArgs) => handleDraftReply(eventArgs));
+  // Separate message listener: a reply in the thread of a new client card or a
+  // dashboard card changes that card. The other cards are the agent's, and
+  // handleMessage answers there.
+  app.event('message', (eventArgs) => handleCardReply(eventArgs));
   // Separate message listener: a client replied to the bot or tagged it. The
   // bot never answers; the designer gets a link in the internal channel.
   app.event('message', (eventArgs) => handleClientReplyNotice(eventArgs));

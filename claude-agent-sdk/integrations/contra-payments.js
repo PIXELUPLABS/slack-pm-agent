@@ -1,272 +1,161 @@
 /**
- * Turning what Contra returns into "who paid, for what, when".
+ * Turning Contra's wallet log into "who paid, for what, when".
  *
- * Contra does not publish the shape of its answers, so this looks for the usual names of each field and says so
- * when it can't tell: a payment it does not understand is reported, never guessed at. `npm run contra:check`
- * shows what it made of the real answers. If a field is missed there, add its name to the lists below.
+ * The log (`list_contractor_transactions`) has every payment that came in, with what it was for but not who paid.
+ * Who paid is looked up in the list it came from: the payment link's buyers (the only one with emails), the project,
+ * or the invoice. Checked on 2026-12-24 against all 261 entries in the account.
+ *
+ * A kind or status that isn't listed here is reported, never guessed at.
  */
 
-const ID_FIELDS = ['id', 'transactionId', 'invoiceId', 'paymentId', 'paymentLinkId', 'projectId', 'contractId'];
-const STATUS_FIELDS = ['status', 'state', 'paymentStatus', 'invoiceStatus', 'transactionStatus'];
-const PAID_AT_FIELDS = [
-  'paidAt',
-  'paidOn',
-  'paidDate',
-  'datePaid',
-  'completedAt',
-  'settledAt',
-  'receivedAt',
-  'processedAt',
-];
-const DATE_FIELDS = [
-  'createdAt',
-  'created',
-  'date',
-  'transactionDate',
-  'issuedAt',
-  'startedAt',
-  'startDate',
-  'updatedAt',
-];
-const TITLE_FIELDS = [
-  'title',
-  'name',
-  'projectTitle',
-  'projectName',
-  'paymentLinkTitle',
-  'serviceName',
-  'description',
-  'memo',
-];
-const TITLE_PARENTS = ['project', 'paymentLink', 'service', 'invoice', 'contract'];
-const PARTY_FIELDS = ['client', 'payer', 'customer', 'buyer', 'sender', 'from', 'counterparty', 'billTo', 'recipient'];
-const COMPANY_FIELDS = ['companyName', 'company', 'organizationName', 'organization', 'businessName', 'business'];
-const NAME_FIELDS = ['fullName', 'name', 'displayName', 'legalName'];
-const EMAIL_FIELDS = ['email', 'emailAddress', 'contactEmail', 'billingEmail'];
-const WEBSITE_FIELDS = ['website', 'websiteUrl', 'companyWebsite', 'domain'];
-const KIND_FIELDS = ['type', 'kind', 'direction', 'transactionType', 'category'];
-const AMOUNT_FIELDS = ['amount', 'total', 'totalAmount', 'amountInCents', 'grossAmount', 'netAmount', 'price'];
+/** Clients paying us. */
+const INCOME =
+  /PaidProjectPayment|PaymentLink\w*Payment|SubscriptionPayment|StandaloneInvoicePayment|InboundBankTransfer/;
+/** Everything else in the log: our payouts and bills, transfers between our own workspaces, rewards, refunds. */
+const NOT_INCOME = /Payout|WorkspaceTransfer|Reward|BillPayment|Dispute|Refund|Fee|Withdraw/;
+const PAID = new Set(['SUCCEEDED', 'PAID', 'COMPLETED']);
+const NOT_PAID = /PENDING|PROCESSING|FAILED|CANCEL|REFUND|REJECT|REVERS|SCHEDULED|INITIATED|DECLINED|DISPUTED/;
 
-const PAID = new Set(
-  [
-    'PAID',
-    'COMPLETE',
-    'COMPLETED',
-    'SUCCEEDED',
-    'SUCCESS',
-    'SUCCESSFUL',
-    'SETTLED',
-    'RECEIVED',
-    'FUNDED',
-    'CLEARED',
-  ].concat(['DEPOSITED', 'PROCESSED', 'AVAILABLE']),
-);
-const NOT_PAID = new Set(
-  [
-    'UNPAID',
-    'PENDING',
-    'PROCESSING',
-    'DRAFT',
-    'SENT',
-    'OPEN',
-    'OVERDUE',
-    'DUE',
-    'VIEWED',
-    'SCHEDULED',
-    'IN_PROGRESS',
-  ].concat(
-    [
-      'CANCELED',
-      'CANCELLED',
-      'VOID',
-      'VOIDED',
-      'FAILED',
-      'REFUNDED',
-      'EXPIRED',
-      'DECLINED',
-      'REJECTED',
-      'DISPUTED',
-      'ACTIVE',
-    ],
-    ['INACTIVE', 'ARCHIVED', 'PARTIALLY_PAID', 'AWAITING_PAYMENT', 'INITIATED', 'CREATED', 'REVERSED'],
-  ),
-);
-/** Money that is not a client paying us. */
-const NOT_INCOME = /withdraw|pay-?_?out|fee|refund|charge-?_?back|outgoing|outbound|debit|cash-?_?out|bank_transfer/i;
+/** Words for the work itself. A title that starts with one of these doesn't start with the client's name. */
+const WORK =
+  /\b(?:brand|branding|rebrand|web|website|site|app|product|design|designs|landing|pages?|sprint|retainer|deposit|milestone|invoice|payment|additional|extra|external|wire|follow|phase|month|monthly|project|engagement|development|dev|support|seo|aeo|motion|video|logo|audit|diagnostic|webflow|framer|deck)\b/i;
 
 /**
  * @typedef {Object} Payment
- * @property {string[]} ids - `source:id`. More than one when Contra lists the same payment twice.
+ * @property {string[]} ids - `source:id`.
  * @property {number} paidAt - Epoch ms.
  * @property {string} payer - The person, when known.
  * @property {string} company
- * @property {string} email
+ * @property {string} email - Only known for payment links, and not for every buyer.
  * @property {string} website
  * @property {string} title - What it was for.
- * @property {string} amount - Only to tell the same payment from another one. Never shown or stored.
+ * @property {string[]} earlier - What else the same person paid for before this, newest first.
  *
- * @typedef {{ payment: Payment } | { skipped: string } | { unreadable: string }} Reading
+ * Where to look up who paid.
+ * @typedef {{ projectId?: string, linkSlug?: string, invoiceNumber?: string }} Lookup
+ *
+ * @typedef {{ payment: Payment, lookup: Lookup } | { skipped: string } | { unreadable: string }} Reading
  */
 
-/** @param {any} v @returns {v is Record<string, any>} */
-const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 /** @param {any} v */
 const words = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 
-/**
- * The rows in an answer: the list closest to the top, with GraphQL's `edges`/`node` wrapping taken off.
- * @param {any} answer
- * @returns {any[]}
- */
+/** The rows in an answer: `transactions`, `invoices` or `projects`. @param {any} answer @returns {any[]} */
 export function rowsIn(answer) {
-  /** @type {any[]} */
-  let level = [answer];
-  for (let depth = 0; depth < 5 && level.length; depth++) {
-    const lists = level.filter(Array.isArray);
-    const found = lists.find((l) => l.some(isObject));
-    if (found) return found.map((/** @type {any} */ r) => (isObject(r?.node) ? r.node : r)).filter(isObject);
-    level = level.filter(isObject).flatMap((o) => Object.values(o));
-  }
-  return [];
+  const list = Object.values(answer || {}).find(Array.isArray) || [];
+  return list.filter((/** @type {any} */ r) => r && typeof r === 'object');
 }
 
-/** The first of these fields that holds text, also as `{ name }`. @param {any} o @param {string[]} fields */
-function textAt(o, fields) {
-  if (!isObject(o)) return '';
-  for (const f of fields) {
-    const v = isObject(o[f]) ? (o[f].name ?? o[f].title ?? o[f].value ?? o[f].displayName) : o[f];
-    if (words(v)) return words(v);
-  }
-  return '';
-}
+/** When an entry was made, or 0. @param {any} row @returns {number} */
+export const timeOf = (row) => Date.parse(row?.transactionTime) || 0;
 
-/** @param {any} v @returns {number} Epoch ms, or 0. */
-function timeOf(v) {
-  if (typeof v === 'number' && v > 1e9) return v > 1e12 ? v : v * 1000;
-  if (typeof v !== 'string' || !v.trim()) return 0;
-  if (/^\d{10,13}$/.test(v)) return timeOf(Number(v));
-  return Date.parse(v) || 0;
-}
-
-/** @param {any} o @param {string[]} fields */
-function timeAt(o, fields) {
-  for (const f of fields) {
-    const t = timeOf(o[f]);
-    if (t) return t;
-  }
-  return 0;
-}
-
-/** @param {string} s */
-const statusWord = (s) => s.toUpperCase().replace(/[\s-]+/g, '_');
-
-/** @param {any} row @returns {string} */
-export const statusOf = (row) => statusWord(textAt(row, STATUS_FIELDS));
-
-/** @param {any} row */
-function amountOf(row) {
-  for (const f of AMOUNT_FIELDS) {
-    const v = isObject(row[f]) ? (row[f].amount ?? row[f].value ?? row[f].cents) : row[f];
-    if ((typeof v === 'number' && Number.isFinite(v)) || words(v)) return String(v).replace(/[^\d.-]/g, '');
-  }
-  return '';
+/**
+ * The client's name, when a title starts with it the way we write them: "Acme: Brand Sprint", "Acme / 1st month".
+ * @param {string} title
+ * @returns {string}
+ */
+export function companyIn(title) {
+  const name = words(title.match(/^([^:/]+?)\s*(?::\s|\s\/\s)/)?.[1]);
+  return name && name.split(' ').length <= 4 && !/[%()#,+]/.test(name) && !WORK.test(name) ? name : '';
 }
 
 /**
- * One row as a payment.
+ * One entry of the log as a payment.
  * @param {any} row
- * @param {{ source: string, ownDomains?: string[], isProject?: boolean }} args - `isProject`: a project counts from the moment it exists.
  * @returns {Reading}
  */
-export function readPayment(row, { source, ownDomains = [], isProject = false }) {
-  const idField = ID_FIELDS.find((f) => ['string', 'number'].includes(typeof row[f]) && String(row[f]).trim());
-  if (!idField) return { unreadable: 'no id' };
-
-  const kind = textAt(row, KIND_FIELDS);
-  if (NOT_INCOME.test(kind)) return { skipped: `not income (${kind})` };
-  const status = statusOf(row);
-  const paidFlag = row.isPaid ?? row.paid;
-  if (isProject) {
-    if (['DRAFT', 'CANCELED', 'CANCELLED', 'DECLINED', 'REJECTED', 'EXPIRED'].includes(status)) {
-      return { skipped: status };
-    }
-  } else if (paidFlag !== true && !PAID.has(status)) {
-    if (paidFlag === false || NOT_PAID.has(status)) return { skipped: status || 'not paid' };
-    if (!timeAt(row, PAID_AT_FIELDS)) return { unreadable: status ? `status ${status}` : 'no status' };
+export function readPayment(row) {
+  const id = words(row?.id);
+  if (!id) return { unreadable: 'no id' };
+  const kind = words(row.type)
+    .replace(/^ContractorWallet/, '')
+    .replace(/Transaction$/, '');
+  if (NOT_INCOME.test(kind)) return { skipped: kind };
+  if (!INCOME.test(kind)) return { unreadable: kind ? `a kind of entry called ${kind}` : 'no kind' };
+  const status = words(row.statusLabel).toUpperCase();
+  if (!PAID.has(status)) {
+    return NOT_PAID.test(status) ? { skipped: status } : { unreadable: status ? `status ${status}` : 'no status' };
   }
-
-  const paidAt = timeAt(row, PAID_AT_FIELDS) || timeAt(row, DATE_FIELDS);
+  const paidAt = timeOf(row);
   if (!paidAt) return { unreadable: 'no date' };
 
-  const isOurs = (/** @type {string} */ email) => ownDomains.some((d) => email.endsWith(`@${d}`));
-  const parties = [
-    ...PARTY_FIELDS.map((f) => row[f]),
-    ...TITLE_PARENTS.flatMap((p) => (isObject(row[p]) ? PARTY_FIELDS.map((f) => row[p][f]) : [])),
-  ].filter(isObject);
-  // Contra puts us on some rows too. The payer is the first party that isn't us.
-  const party = parties.find((p) => !isOurs(textAt(p, EMAIL_FIELDS).toLowerCase())) || {};
-  /** `client: { name }`, or `clientName` on the row itself. @param {string[]} fields */
-  const fromParty = (fields) =>
-    textAt(party, fields) ||
-    textAt(
-      row,
-      PARTY_FIELDS.flatMap((p) => fields.map((f) => p + f[0].toUpperCase() + f.slice(1))),
-    );
-  const person = isObject(party.profile) ? { ...party.profile, ...party } : party;
-  const payer =
-    [words(person.firstName), words(person.lastName)].filter(Boolean).join(' ') ||
-    fromParty(NAME_FIELDS) ||
-    PARTY_FIELDS.map((f) => words(row[f])).find(Boolean) ||
-    '';
-  const email = fromParty(EMAIL_FIELDS).toLowerCase();
+  const description = words(row.description);
+  const invoiceNumber = description.match(/\bInvoice #([\w-]+)$/)?.[1];
+  const wire = words(description.match(/^External wire:(.+)$/)?.[1]);
   const title =
-    textAt(row, TITLE_FIELDS) ||
-    TITLE_PARENTS.map((p) => textAt(row[p], TITLE_FIELDS) || words(row[p])).find(Boolean) ||
-    '';
-
+    words(row.paidProject?.title) || words(row.paymentLink?.title) || description.replace(/:?\s*Invoice #[\w-]+$/, '');
+  // "Title: Jo Doe", for a payment link.
+  const buyer = row.paymentLink && description.startsWith(`${title}: `) ? description.slice(title.length + 2) : '';
   return {
     payment: {
-      ids: [`${source}:${row[idField]}`],
+      ids: [`list_contractor_transactions:${id}`],
       paidAt,
-      payer: payer.slice(0, 80),
-      company: (fromParty(COMPANY_FIELDS) || textAt(row, COMPANY_FIELDS)).slice(0, 80),
-      email: isEmail(email) && !isOurs(email) ? email : '',
-      website: (fromParty(WEBSITE_FIELDS) || textAt(party.company, WEBSITE_FIELDS)).slice(0, 120),
+      payer: buyer.slice(0, 80),
+      company: (wire || companyIn(title)).slice(0, 80),
+      email: '',
+      website: '',
       title: title.slice(0, 120),
-      amount: amountOf(row),
+      earlier: [],
+    },
+    lookup: {
+      projectId: words(row.paidProject?.paidProjectId) || undefined,
+      linkSlug: words(row.paymentLink?.slug) || undefined,
+      invoiceNumber,
     },
   };
 }
 
-/** @param {string} s */
-export const isEmail = (s) => /^[^\s@<>|,;:"'()]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(s) && s.length <= 254;
+/**
+ * The person who bought through a payment link. More than one can use the same link, so without a name to go by it
+ * is only known when there was just one.
+ * @param {any[]} rows
+ * @param {string} name
+ * @returns {{ name: string, email: string }}
+ */
+export function buyerIn(rows, name) {
+  const buyers = rows.map(({ customer: c }) => ({
+    name: words(`${c?.firstName || ''} ${c?.lastName || ''}`),
+    email: words(c?.emailAddress).toLowerCase(),
+  }));
+  const wanted = words(name).toLowerCase();
+  const same = buyers.filter((b) => b.name.toLowerCase() === wanted);
+  const found = wanted ? same : new Set(buyers.map((b) => b.name)).size === 1 ? buyers : [];
+  const emails = new Set(found.map((b) => b.email).filter(isEmail));
+  return { name: found[0]?.name || name, email: emails.size === 1 ? [...emails][0] : '' };
+}
 
 /**
- * Contra can list one payment as an invoice and again as a transaction. The same payer paying the same amount
- * within a day is one payment.
- * @param {Payment[]} payments
- * @returns {Payment[]} Oldest first.
+ * Whose invoice was paid. Invoice numbers start again for some clients, so the title has to be the same too.
+ * @param {any[]} invoices
+ * @param {{ invoiceNumber?: string, title: string }} paid
+ * @returns {string} '' when there is none, or when two people fit.
  */
-export function mergePayments(payments) {
-  /** @type {Payment[]} */
-  const merged = [];
-  for (const p of [...payments].sort((a, b) => a.paidAt - b.paidAt)) {
-    const who = (/** @type {Payment} */ x) => (x.email || x.company || x.payer).toLowerCase();
-    const twin = merged.find(
-      (m) =>
-        m.ids[0].split(':')[0] !== p.ids[0].split(':')[0] &&
-        who(m) &&
-        who(m) === who(p) &&
-        m.amount &&
-        m.amount === p.amount &&
-        Math.abs(m.paidAt - p.paidAt) < 24 * 60 * 60 * 1000,
-    );
-    if (!twin) {
-      merged.push({ ...p });
-      continue;
-    }
-    twin.ids.push(...p.ids);
-    for (const f of /** @type {const} */ (['payer', 'company', 'email', 'website', 'title'])) twin[f] ||= p[f];
-  }
-  return merged;
+export function invoicedTo(invoices, { invoiceNumber, title }) {
+  if (!invoiceNumber) return '';
+  const names = new Set(
+    invoices
+      .filter((i) => i.invoiceNumber === invoiceNumber && words(i.title).slice(0, 120) === title)
+      .map((i) => words(i.clientName)),
+  );
+  return names.size === 1 ? [...names][0] : '';
 }
+
+/**
+ * What else someone paid us for before this. Most payments come without an email, so this is often the only way to
+ * see that a payer isn't new.
+ * @param {any[]} invoices
+ * @param {Payment} payment
+ * @returns {string[]}
+ */
+export function earlierWork(invoices, { payer, title, paidAt }) {
+  if (!payer) return [];
+  const theirs = invoices
+    .filter((i) => i.status === 'PAID' && words(i.clientName).toLowerCase() === payer.toLowerCase())
+    .filter((i) => Date.parse(i.creationDate) < paidAt)
+    .sort((a, b) => Date.parse(b.creationDate) - Date.parse(a.creationDate))
+    .map((i) => words(i.title).slice(0, 120));
+  return [...new Set(theirs)].filter((t) => t && t !== title);
+}
+
+/** @param {string} s */
+export const isEmail = (s) => /^[^\s@<>|,;:"'()]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(s) && s.length <= 254;

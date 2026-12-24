@@ -2,11 +2,30 @@ import assert from 'node:assert';
 import { describe, it, mock } from 'node:test';
 
 import { contraAccount, READ_TOOLS, readContra, sessionOf } from '../../integrations/contra.js';
-import { mergePayments, readPayment, rowsIn } from '../../integrations/contra-payments.js';
+import { buyerIn, companyIn, earlierWork, invoicedTo, readPayment } from '../../integrations/contra-payments.js';
 
-const PAID_AT = '2027-01-05T10:00:00Z';
-/** @param {any} row @param {any} [over] @returns {any} */
-const read = (row, over = {}) => readPayment(row, { source: 'list_contractor_transactions', ...over });
+const PAID_AT = '2027-01-05T10:00:00.000Z';
+/** An entry of Contra's wallet log, as it really looks. @param {string} kind @param {any} [over] */
+const entry = (kind, over = {}) => ({
+  id: 'tx1',
+  type: `ContractorWallet${kind}Transaction`,
+  statusLabel: 'SUCCEEDED',
+  transactionTime: PAID_AT,
+  amount: '4242.00',
+  description: 'Brand Sprint',
+  paidProject: null,
+  paymentLink: null,
+  payout: null,
+  ...over,
+});
+/** @param {any} row @returns {any} */
+const read = (row) => readPayment(row);
+const link = (/** @type {string} */ title, slug = 's1') => ({ paymentLink: { slug, title } });
+/** @param {string} firstName @param {string | null} emailAddress */
+const customer = (firstName, emailAddress) => ({ customer: { firstName, lastName: 'Doe', emailAddress } });
+
+const readOnlyHint = true;
+const ALL_TOOLS = [...READ_TOOLS].map((name) => ({ name, annotations: { readOnlyHint } }));
 
 /** @param {any[]} tools @param {Record<string, (args: any) => any>} answers */
 function fakeClient(tools, answers) {
@@ -28,132 +47,233 @@ describe('what the bot may do on Contra', () => {
     for (const name of READ_TOOLS) assert.match(name, /^(list_|whoami$)/);
   });
 
-  it('refuses a read that Contra says writes', async () => {
-    const client = fakeClient([{ name: 'list_invoices_sent', annotations: { readOnlyHint: false } }], {});
-    await assert.rejects(sessionOf(client).read('list_invoices_sent'), /changes something/);
-    assert.strictEqual(client.callTool.mock.callCount(), 0);
+  it('refuses anything Contra does not itself mark as read-only', async () => {
+    for (const annotations of [undefined, {}, { readOnlyHint: false }, { readOnlyHint, destructiveHint: true }]) {
+      const client = fakeClient([{ name: 'list_invoices_sent', annotations }], {});
+      await assert.rejects(sessionOf(client).read('list_invoices_sent'), /doesn't mark it as read-only/);
+      assert.strictEqual(client.callTool.mock.callCount(), 0);
+    }
+    await assert.rejects(sessionOf(fakeClient([], {})).read('whoami'), /read-only/);
   });
 });
 
-describe('reading payments', () => {
-  it('follows pages, merges a payment listed twice, and survives one list failing', async () => {
-    const row = (/** @type {number} */ n) => ({
-      id: `t${n}`,
-      status: 'COMPLETED',
-      completedAt: PAID_AT,
-      amount: 1000 + n,
-      client: { name: 'Jo Doe', email: `jo${n}@zeta.example` },
-    });
-    const client = fakeClient(
-      [
-        {
-          name: 'list_contractor_transactions',
-          inputSchema: { properties: { first: { maximum: 20 }, after: {} } },
-        },
-        { name: 'list_invoices_sent' },
-        { name: 'list_invoices_receivable' },
-      ],
-      {
-        list_contractor_transactions: ({ after, first }) => {
-          assert.strictEqual(first, 20);
-          return {
-            transactions: {
-              edges: [{ node: row(after ? 2 : 1) }],
-              pageInfo: { hasNextPage: !after, endCursor: 'c1' },
-            },
-          };
-        },
-        list_invoices_sent: () => ({ invoices: [{ ...row(1), id: 'i1', title: 'Brand sprint' }] }),
-        list_invoices_receivable: () => {
-          throw new Error('timeout');
-        },
-      },
-    );
-    const { payments, sources } = await readContra(sessionOf(client));
-    assert.deepStrictEqual(
-      payments.map((p) => [p.ids, p.title]),
-      [
-        [['list_contractor_transactions:t1', 'list_invoices_sent:i1'], 'Brand sprint'],
-        [['list_contractor_transactions:t2'], ''],
-      ],
-    );
-    assert.deepStrictEqual(
-      sources.map((s) => Boolean(s.error)),
-      [false, false, true],
-    );
-  });
-
-  it('finds the rows however they are wrapped', () => {
-    for (const answer of [[{ id: 1 }], { items: [{ id: 1 }] }, { data: { x: { edges: [{ node: { id: 1 } }] } } }]) {
-      assert.deepStrictEqual(rowsIn(answer), [{ id: 1 }]);
+describe('reading one entry', () => {
+  it('counts every way a client can pay', () => {
+    for (const kind of [
+      'PaidProjectPayment',
+      'PaymentLinkPayment',
+      'StandaloneInvoicePayment',
+      'InboundBankTransfer',
+      'SubscriptionPayment',
+    ]) {
+      const { payment } = read(entry(kind));
+      assert.deepStrictEqual(
+        [payment.ids, payment.paidAt],
+        [['list_contractor_transactions:tx1'], Date.parse(PAID_AT)],
+      );
+      assert.ok(!JSON.stringify(payment).includes('4242'), 'the amount is not kept');
     }
-    assert.deepStrictEqual(rowsIn({ items: [], total: 0 }), []);
-    assert.deepStrictEqual(rowsIn(null), []);
   });
 
-  it('knows paid from not paid, and says so when it can’t tell', () => {
-    const row = { id: 'a', createdAt: PAID_AT };
-    assert.ok(read({ ...row, status: 'paid' }).payment);
-    assert.ok(read({ ...row, isPaid: true }).payment);
-    assert.ok(read({ ...row, paidAt: PAID_AT }).payment);
-    for (const status of ['PENDING', 'draft', 'In progress', 'REFUNDED', 'Overdue']) {
-      assert.ok(read({ ...row, status }).skipped, status);
+  it('leaves out money that is not a client paying, or not paid yet', () => {
+    for (const kind of [
+      'Payout',
+      'WorkspaceTransfer',
+      'ReferralConversionReward',
+      'BillPaymentFromContractorWallet',
+      'DisputeResolution',
+      'PaymentLinkPaymentRefund',
+    ]) {
+      assert.ok(read(entry(kind)).skipped, kind);
     }
-    assert.ok(read({ ...row, status: 'PAID', type: 'WITHDRAWAL' }).skipped);
-    assert.match(read({ ...row, status: 'WOBBLY' }).unreadable, /WOBBLY/);
-    assert.match(read(row).unreadable, /no status/);
-    assert.match(read({ status: 'PAID' }).unreadable, /no id/);
-    assert.match(read({ id: 'a', status: 'PAID' }).unreadable, /no date/);
+    for (const statusLabel of ['PENDING', 'Processing', 'FAILED', 'REFUNDED']) {
+      assert.ok(read(entry('PaidProjectPayment', { statusLabel })).skipped, statusLabel);
+    }
   });
 
-  it('counts a project from the moment it exists', () => {
-    const project = { id: 'p', title: 'New site', status: 'ACTIVE', createdAt: PAID_AT };
-    assert.ok(read(project, { isProject: true }).payment);
-    assert.ok(read({ ...project, status: 'DRAFT' }, { isProject: true }).skipped);
+  it('says so when it can’t tell', () => {
+    assert.match(read(entry('Wobble')).unreadable, /called Wobble/);
+    assert.match(read(entry('PaidProjectPayment', { statusLabel: 'WOBBLY' })).unreadable, /WOBBLY/);
+    assert.match(read(entry('PaidProjectPayment', { statusLabel: null })).unreadable, /no status/);
+    assert.match(read(entry('PaidProjectPayment', { transactionTime: '' })).unreadable, /no date/);
+    assert.match(read(entry('PaidProjectPayment', { id: '' })).unreadable, /no id/);
   });
 
-  it('takes the client’s details, and never ours', () => {
-    const { payment } = read(
-      {
-        id: 'a',
-        status: 'PAID',
-        paidAt: PAID_AT,
-        recipient: { name: 'Us', email: 'pay@ours.example' },
-        sender: { profile: { firstName: 'Jo', lastName: 'Doe' }, email: 'Jo@Zeta.example', company: { name: 'Zeta' } },
-        project: { title: 'Brand sprint' },
-      },
-      { ownDomains: ['ours.example'] },
+  it('knows what it was for, and where to look up who paid', () => {
+    const project = read(
+      entry('PaidProjectPayment', {
+        description: 'Zeta: Brand Sprint - 25% deposit',
+        paidProject: { paidProjectId: 'p1', title: 'Zeta: Brand Sprint' },
+      }),
     );
+    assert.deepStrictEqual([project.payment.title, project.payment.company], ['Zeta: Brand Sprint', 'Zeta']);
+    assert.strictEqual(project.lookup.projectId, 'p1');
+
+    const bought = read(
+      entry('PaymentLinkPayment', { description: 'Zeta / 1st month: Jo Doe', ...link('Zeta / 1st month') }),
+    );
+    assert.deepStrictEqual([bought.payment.payer, bought.payment.company], ['Jo Doe', 'Zeta']);
+    assert.strictEqual(bought.lookup.linkSlug, 's1');
+
+    const invoice = read(entry('InboundBankTransfer', { description: 'Retainer (50% advance): Invoice #26-061' }));
+    assert.deepStrictEqual([invoice.payment.title, invoice.payment.company], ['Retainer (50% advance)', '']);
+    assert.strictEqual(invoice.lookup.invoiceNumber, '26-061');
+
+    const wire = read(entry('InboundBankTransfer', { description: 'External wire: Zeta Inc     ' }));
+    assert.strictEqual(wire.payment.company, 'Zeta Inc');
+  });
+
+  it('takes a client’s name from a title only when it is clearly one', () => {
+    for (const [title, name] of [
+      ['Zeta: Brand Sprint + Website (3 to 5 pages)', 'Zeta'],
+      ['Zeta Labs: 10-Day Brand Sprint, 50% deposit', 'Zeta Labs'],
+      ['Zeta / Follow up Sprint', 'Zeta'],
+      ['Brand Sprint + Landing Page: 50% deposit', ''],
+      ['Additional pages: Blog, About Us', ''],
+      ['Web + AEO Sprint (Deposit, 50%)', ''],
+      ['Zeta Rebrand and Website', ''],
+      ['', ''],
+    ]) {
+      assert.strictEqual(companyIn(title), name, title);
+    }
+  });
+
+  it('finds the buyer by name, and never mixes up two buyers of one link', () => {
+    const rows = [customer('Jo', 'Jo@Zeta.example'), customer('Al', 'al@other.example')];
+    assert.deepStrictEqual(buyerIn(rows, 'jo doe'), { name: 'Jo Doe', email: 'jo@zeta.example' });
+    assert.deepStrictEqual(buyerIn(rows, 'Sam Doe'), { name: 'Sam Doe', email: '' });
+    assert.deepStrictEqual(buyerIn(rows, ''), { name: '', email: '' });
+    assert.deepStrictEqual(buyerIn([rows[0], rows[0]], ''), { name: 'Jo Doe', email: 'jo@zeta.example' });
+    assert.deepStrictEqual(buyerIn([customer('Jo', null)], 'Jo Doe'), { name: 'Jo Doe', email: '' });
+    const twice = [customer('Jo', 'jo@zeta.example'), customer('Jo', 'jo@other.example')];
+    assert.strictEqual(buyerIn(twice, 'Jo Doe').email, '', 'two people can share a name');
+  });
+});
+
+describe('invoices', () => {
+  const at = '2026-12-01T00:00:00Z';
+  const invoice = (/** @type {any} */ over) => ({ status: 'PAID', creationDate: at, clientName: 'Jo Doe', ...over });
+
+  it('are matched by number and title, because numbers repeat', () => {
+    const invoices = [
+      invoice({ invoiceNumber: '26-001', title: 'Sprint' }),
+      invoice({ invoiceNumber: '26-001', title: 'Website', clientName: 'Al Doe' }),
+    ];
+    assert.strictEqual(invoicedTo(invoices, { invoiceNumber: '26-001', title: 'Website' }), 'Al Doe');
+    assert.strictEqual(invoicedTo(invoices, { invoiceNumber: '26-001', title: 'Logo' }), '');
+    assert.strictEqual(invoicedTo(invoices, { invoiceNumber: undefined, title: 'Sprint' }), '');
+    const unsure = [...invoices, invoice({ invoiceNumber: '26-001', title: 'Sprint', clientName: 'Sam Doe' })];
+    assert.strictEqual(invoicedTo(unsure, { invoiceNumber: '26-001', title: 'Sprint' }), '');
+  });
+
+  it('show what someone paid for before', () => {
+    /** @type {any} */
+    const payment = { payer: 'Jo Doe', title: 'Retainer', paidAt: Date.parse(PAID_AT) };
+    const invoices = [
+      invoice({ title: 'Zeta: Logo', creationDate: '2026-10-01T00:00:00Z' }),
+      invoice({ title: 'Zeta: Sprint' }),
+      invoice({ title: 'Zeta: Sprint' }),
+      invoice({ title: 'Retainer' }),
+      invoice({ title: 'Not paid', status: 'UNPAID' }),
+      invoice({ title: 'Later', creationDate: '2027-02-01T00:00:00Z' }),
+      invoice({ title: 'Someone else', clientName: 'Al Doe' }),
+    ];
+    assert.deepStrictEqual(earlierWork(invoices, payment), ['Zeta: Sprint', 'Zeta: Logo']);
+    assert.deepStrictEqual(earlierWork(invoices, { ...payment, payer: '' }), []);
+  });
+});
+
+describe('reading the account', () => {
+  const log = [
+    entry('PaymentLinkPayment', { id: 'a', description: 'Zeta: Sprint: Jo Doe', ...link('Zeta: Sprint') }),
+    entry('PaidProjectPayment', { id: 'b', paidProject: { paidProjectId: 'p2', title: 'Site' } }),
+    entry('StandaloneInvoicePayment', { id: 'c', description: 'Sprint: Invoice #26-001' }),
+    entry('Payout', { id: 'd' }),
+  ];
+  const answers = {
+    list_contractor_transactions: () => ({ ok: true, balance: {}, pageCount: 1, transactions: log }),
+    list_payment_link_transactions: ({ slug }) => ({
+      transactions: slug === 's1' ? [customer('Jo', 'jo@zeta.example')] : [],
+    }),
+    list_paid_projects: ({ after }) => ({
+      pageInfo: { hasNextPage: !after, endCursor: 'c1' },
+      projects: [after ? { id: 'p2', counterparty: { name: 'Al Doe' } } : { id: 'p1' }],
+    }),
+    list_invoices_sent: () => ({
+      pageCount: 1,
+      invoices: [{ invoiceNumber: '26-001', clientName: 'Sam Doe', title: 'Sprint', contractorName: 'Us Name' }],
+    }),
+  };
+
+  it('puts each payment together with who paid', async () => {
+    const { payments, sources } = await readContra(sessionOf(fakeClient(ALL_TOOLS, answers)));
     assert.deepStrictEqual(
-      [payment.payer, payment.email, payment.company, payment.title],
-      ['Jo Doe', 'jo@zeta.example', 'Zeta', 'Brand sprint'],
+      payments.map((p) => [p.payer, p.email]),
+      [
+        ['Jo Doe', 'jo@zeta.example'],
+        ['Al Doe', ''],
+        ['Sam Doe', ''],
+      ],
     );
-    const flat = read({ id: 'b', status: 'PAID', paidAt: PAID_AT, clientName: 'Jo', clientEmail: 'jo@zeta.example' });
-    assert.deepStrictEqual([flat.payment.payer, flat.payment.email], ['Jo', 'jo@zeta.example']);
+    assert.deepStrictEqual(sources, [
+      { tool: 'list_contractor_transactions', rows: 4, payments: 3, unreadable: [], error: '' },
+    ]);
   });
 
-  it('does not merge two payments from the same list, or from different people', () => {
-    const p = (/** @type {any} */ over) => ({
-      ids: ['a:1'],
-      paidAt: 1,
-      payer: 'Jo',
-      company: '',
-      email: '',
-      website: '',
-      title: '',
-      amount: '5',
-      ...over,
+  it('doesn’t take one of us for the client', async () => {
+    const ours = {
+      ...answers,
+      list_payment_link_transactions: () => ({ transactions: [customer('Jo', 'jo@ours.example')] }),
+    };
+    const { payments } = await readContra(sessionOf(fakeClient(ALL_TOOLS, ours)), { ownDomains: ['ours.example'] });
+    assert.deepStrictEqual([payments[0].payer, payments[0].email, payments[0].company], ['', '', 'Zeta']);
+    const byName = {
+      ...answers,
+      list_invoices_sent: () => ({ invoices: [{ title: 'x', contractorName: 'Jo Doe' }] }),
+    };
+    assert.strictEqual((await readContra(sessionOf(fakeClient(ALL_TOOLS, byName)))).payments[0].payer, '');
+  });
+
+  it('gives no payment without who paid when a list fails, so the next check tries again', async () => {
+    const broken = {
+      ...answers,
+      list_payment_link_transactions: () => {
+        throw new Error('timeout');
+      },
+    };
+    const { payments, sources } = await readContra(sessionOf(fakeClient(ALL_TOOLS, broken)));
+    assert.deepStrictEqual([payments, sources[0].error], [[], 'timeout']);
+  });
+
+  it('works without the lists Contra doesn’t offer', async () => {
+    const tools = ALL_TOOLS.filter((t) => t.name === 'list_contractor_transactions');
+    const { payments } = await readContra(sessionOf(fakeClient(tools, answers)));
+    assert.deepStrictEqual(
+      payments.map((p) => p.payer),
+      ['Jo Doe', '', ''],
+    );
+    assert.deepStrictEqual((await readContra(sessionOf(fakeClient([], answers)))).sources, []);
+  });
+
+  it('reads back only as far as it has to, and minds only recent entries it can’t read', async () => {
+    const old = { transactionTime: '2026-06-01T00:00:00.000Z' };
+    const client = fakeClient(ALL_TOOLS, {
+      ...answers,
+      list_contractor_transactions: ({ pageIndex }) => ({
+        pageCount: 9,
+        transactions: pageIndex === 1 ? log : [entry('Wobble', { id: 'w' }), entry('Bobble', { id: 'x', ...old })],
+      }),
     });
-    assert.strictEqual(mergePayments([p({}), p({ ids: ['a:2'] })]).length, 2);
-    assert.strictEqual(mergePayments([p({}), p({ ids: ['b:2'], payer: 'Al' })]).length, 2);
-    assert.strictEqual(mergePayments([p({}), p({ ids: ['b:2'] })]).length, 1);
+    const { sources } = await readContra(sessionOf(client), { since: Date.parse('2027-01-01') });
+    assert.deepStrictEqual(sources[0].unreadable, ['a kind of entry called Wobble']);
+    assert.strictEqual(sources[0].rows, 6);
   });
 });
 
 describe('who signed in', () => {
   it('is named by handle', async () => {
     const whoami = { isAuthenticated: true, visitor: { userAccount: { profile: { username: 'owner' } } } };
-    const client = fakeClient([{ name: 'whoami' }], { whoami: () => whoami });
+    const client = fakeClient(ALL_TOOLS, { whoami: () => whoami });
     assert.strictEqual(await contraAccount(sessionOf(client)), '@owner');
   });
 });

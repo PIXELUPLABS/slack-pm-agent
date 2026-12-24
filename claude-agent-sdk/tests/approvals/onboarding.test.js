@@ -3,6 +3,7 @@ import { beforeEach, describe, it, mock } from 'node:test';
 
 import {
   approveOnboarding,
+  askForChannels,
   dismissOnboarding,
   LOCK_REACTION,
   onboardedProjects,
@@ -477,5 +478,59 @@ describe('the welcome message', () => {
     const text = welcomeMessage({ name: 'Zeta & Co', website: 'https://zeta.example/', env });
     assert.match(text, /<https:\/\/forms\.example\/f\?a=Zeta%20%26%20Co&b=zeta\.example\|Onboarding form>/);
     assert.match(text, /Kickoff call \[add the kickoff call link\]/);
+  });
+});
+
+describe('asking for channels only', () => {
+  const typed = { name: 'Zeta Labs', website: '', email: '', key: '', designers: [] };
+  const ask = (/** @type {any} */ slack, /** @type {any} */ over = {}, userId = DESIGNER, conventions = conv()) =>
+    askForChannels({ client: slack.client, conventions, userId, typed: { ...typed, just: 'both', ...over } });
+
+  it('makes a card anyone on the team can ask for, named our way, that only an approver can approve', async () => {
+    const slack = workspace();
+    const result = /** @type {any} */ (await ask(slack));
+    const text = shown(slack, result.card);
+    assert.match(text, /Channels for Zeta Labs/);
+    assert.match(text, /makes #zetalabs-internal and #zetalabs-pixelup and adds the team/);
+    assert.doesNotMatch(text, /No contact email|Website/);
+    assert.match(await approve(slack, result.card, { userId: DESIGNER }), /Only an approver/);
+    assert.strictEqual(slack.client.conversations.create.mock.callCount(), 0);
+  });
+
+  it('once approved, makes the channels, adds the team, and stops there', async () => {
+    const slack = workspace();
+    const { card } = /** @type {any} */ (await ask(slack, { email: 'jo@zeta.example' }));
+    assert.strictEqual(await approve(slack, card), '');
+    assert.deepStrictEqual(callsOf(slack.client.conversations.create), [
+      { name: 'zetalabs-internal', is_private: false },
+      { name: 'zetalabs-pixelup', is_private: true },
+    ]);
+    assert.strictEqual(slack.client.conversations.inviteShared.mock.callCount(), 0);
+    assert.strictEqual(slack.client.conversations.invite.mock.callCount(), 4);
+    assert.deepStrictEqual(slack.store.C0NEWZETALABSINTERNAL, [], 'no dashboard request and no welcome');
+    assert.strictEqual((await recordNow(slack, card)).status, 'done');
+    assert.match(shown(slack, card), /The channels for Zeta Labs are ready/);
+    assert.doesNotMatch(shown(slack, card), /Slack Connect|dashboard|welcome/i);
+  });
+
+  it('can make just one of the two', async () => {
+    const slack = workspace();
+    const { card } = /** @type {any} */ (await ask(slack, { just: 'internal' }));
+    await approve(slack, card);
+    assert.deepStrictEqual(
+      callsOf(slack.client.conversations.create).map((/** @type {any} */ c) => c.name),
+      ['zetalabs-internal'],
+    );
+    assert.strictEqual((await recordNow(slack, card)).status, 'done');
+  });
+
+  it('turns down clients, bots, names in use, and everyone while it is switched off', async () => {
+    const slack = workspace();
+    assert.match(JSON.stringify(await ask(slack, {}, CONTACT)), /Only someone on our team/);
+    assert.match(JSON.stringify(await ask(slack, {}, BOT)), /Only someone on our team/);
+    assert.match(JSON.stringify(await ask(slack, {}, DESIGNER, conv({ enabled: false }))), /switched off/);
+    await ask(slack);
+    assert.match(JSON.stringify(await ask(slack)), /Another card already has this name/);
+    assert.strictEqual(slack.store[SALES].length, 1);
   });
 });

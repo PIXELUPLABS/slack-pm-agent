@@ -1,5 +1,6 @@
 import { submitForm } from '../../approvals/onboarding.js';
 import { loadConventions } from '../../config/index.js';
+import { answerForm } from './answer-form.js';
 
 /**
  * The form behind Edit and "Set up a new client". Nothing happens on submit except that the card is posted or
@@ -105,45 +106,32 @@ export async function handleOnboardingForm({ ack, body, client, logger }) {
   const { values } = body.view.state;
   const { channelId, ts, rev } = JSON.parse(body.view.private_metadata || '{}');
   const text = (/** @type {string} */ id) => values[id]?.value?.value || '';
-  /** @param {string} message @returns {import('@slack/types').ModalView} */
-  const say = (message) => ({
-    type: 'modal',
-    title: plain('New client'),
-    close: plain('Close'),
-    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: message } }],
-  });
-  // Checking the details takes several calls to Slack, and it wants an answer within three seconds.
-  const slow = new Promise((resolve) => setTimeout(resolve, 2500, 'slow'));
-  const work = submitForm({
+  const save = async () => {
+    const result = await submitForm({
+      client,
+      conventions: loadConventions(),
+      userId: body.user.id,
+      channelId,
+      ts,
+      rev,
+      typed: {
+        name: text('name'),
+        key: text('key'),
+        email: text('email'),
+        website: text('website'),
+        designers: values.designers?.value?.selected_users || [],
+      },
+    });
+    return 'problems' in result ? result.problems : null;
+  };
+  await answerForm({
+    ack,
     client,
-    conventions: loadConventions(),
-    userId: body.user.id,
-    channelId,
-    ts,
-    rev,
-    typed: {
-      name: text('name'),
-      key: text('key'),
-      email: text('email'),
-      website: text('website'),
-      designers: values.designers?.value?.selected_users || [],
-    },
-  }).catch((e) => {
-    logger.error(`Onboarding form failed: ${e}`);
-    return { problems: { name: 'Something went wrong. Try again in a minute.' } };
+    logger,
+    viewId: body.view.id,
+    title: 'New client',
+    work: save(),
+    fallback: 'name',
+    saved: 'Saved. The card has the details.',
   });
-  const first = await Promise.race([work, slow]);
-  if (first === 'slow') {
-    await ack({ response_action: 'update', view: say('Saving…') });
-    const result = await work;
-    const message =
-      'problems' in result
-        ? `:warning: Not saved. ${Object.values(result.problems).join(' ')}`
-        : ':white_check_mark: Saved. The card has the details.';
-    await client.views.update({ view_id: body.view.id, view: say(message) }).catch(() => {});
-    return;
-  }
-  const result = /** @type {Awaited<typeof work>} */ (first);
-  if ('problems' in result) await ack({ response_action: 'errors', errors: result.problems });
-  else await ack();
 }

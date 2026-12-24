@@ -19,6 +19,12 @@ async function updateCard(client, proposal, blocks) {
   });
 }
 
+/** @param {import('../../approvals/store.js').Proposal | null} proposal */
+const goneText = (proposal) =>
+  proposal?.status === 'replaced'
+    ? 'This card was changed. The newer version is further down in its thread.'
+    : 'This proposal has expired or was already resolved.';
+
 /**
  * Approve button: permission check (in code, against config roles), then the
  * deterministic executor runs the write. The agent is never involved here.
@@ -38,7 +44,7 @@ export async function handleProposalApprove({ ack, body, client, logger, respond
       await respond({
         response_type: 'ephemeral',
         replace_original: false,
-        text: 'This proposal has expired or was already resolved.',
+        text: goneText(proposal),
       });
       return;
     }
@@ -99,7 +105,7 @@ export async function handleProposalReject({ ack, body, client, logger, respond 
       await respond({
         response_type: 'ephemeral',
         replace_original: false,
-        text: 'This proposal has expired or was already resolved.',
+        text: goneText(proposal),
       });
       return;
     }

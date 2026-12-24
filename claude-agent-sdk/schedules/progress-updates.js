@@ -3,6 +3,7 @@ import { inputNeeded } from '../agent/draft-rules.js';
 import { fetchChannelHistory } from '../agent/tools/slack-read.js';
 import { findProgressUpdates, writeUpdate } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
+import { asMessage, postNote } from '../approvals/hand-sent.js';
 import { loadConventions } from '../config/index.js';
 import { getDashboardView } from '../integrations/dashboard.js';
 import { callNotesFor } from './call-notes.js';
@@ -414,11 +415,12 @@ export async function runProgressUpdates({
 
       const eventType = UPDATE_EVENT;
       const payload = { client: key, client_channel: cfg.client_channel, date: day.dateKey };
-      await postToTeam({ ...target, eventType, text: ready, payload: { ...payload, kind: 'ready' } });
+      const note = { ...target, eventType, text: ready, payload: { ...payload, kind: 'ready' } };
+      await (draft.text ? postNote(note) : postToTeam(note));
       entry.sent = true;
       drafts.push(entry);
       if (draft.text)
-        await postToTeam({ ...target, eventType, text: draft.text, payload: { ...payload, kind: 'draft' } });
+        await postToTeam({ ...target, eventType, ...asMessage(draft.text), payload: { ...payload, kind: 'draft' } });
     } catch (e) {
       const reason = /** @type {Error} */ (e).message;
       failed.push({ key, reason });

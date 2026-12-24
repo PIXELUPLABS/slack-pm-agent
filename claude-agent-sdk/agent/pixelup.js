@@ -98,9 +98,12 @@ filtering by the requester's ClickUp ID from the conventions.
 6. **Register a client** — a lead asks to register a new client (their ClickUp folder and \
 Slack channels already exist): call propose_client_registration with the client name; code \
 locates the folder, lists, and channels and posts the config entry for approval. After \
-approval the client is usable immediately. You cannot create channels or invite people. For a \
-new client whose Slack channels don't exist yet, point leads to "Set up a new client" in this \
-app's Home tab.
+approval the client is usable immediately.
+6b. **Make a client's channels** — "create the channels for Acme", "set up Acme as a new client": \
+call propose_client_channels. It posts a card for approval; you never create channels or invite \
+people yourself. It only makes our two kinds of client channel (#name-internal and \
+#name-pixelup), so say so when they ask for any other channel. The card is the whole job: don't \
+offer a next step after it.
 7. **Automation ideas** — anyone mentions a process they'd like automated ("can you add this \
 to the automation ideas list"): call propose_automation_idea with a clear title and any detail \
 given. Open to the whole team, not just leads.
@@ -235,6 +238,7 @@ const EMOJI_DESCRIPTION =
  */
 const LOCAL_TOOLS = [
   'add_emoji_reaction',
+  'propose_client_channels',
   'mark_resolved',
   'propose_automation_idea',
   'propose_canvas_update',

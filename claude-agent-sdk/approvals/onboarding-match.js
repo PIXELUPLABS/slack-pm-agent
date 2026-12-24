@@ -4,7 +4,8 @@ import { isPlaceholderId } from '../config/resolver.js';
  * Is this someone we already work with? Follow-up sprints and monthly retainers are paid with new links, and
  * must not get new channels.
  *
- *  - Sure: the payer's email or website belongs to a known client, or their company has a known client's name.
+ *  - Sure: the payer's email or website belongs to a known client, or their company has a known client's name. Or the
+ *    payment names no company, and the same person paid for a known client's work before.
  *  - Maybe: only the title of what they paid for mentions a client. That is said on the card, and a person decides.
  */
 
@@ -106,11 +107,11 @@ export function knownClients(conventions, channels) {
 }
 
 /**
- * @param {{ company?: string, payer?: string, email?: string, website?: string, title?: string }} who
+ * @param {{ company?: string, payer?: string, email?: string, website?: string, title?: string, earlier?: string[] }} who
  * @param {KnownClient[]} known
  * @returns {{ client: KnownClient, sure: boolean, why: string } | null}
  */
-export function matchClient({ company = '', payer = '', email = '', website = '', title = '' }, known) {
+export function matchClient({ company = '', payer = '', email = '', website = '', title = '', earlier = [] }, known) {
   const hosts = [companyDomain(email), hostOf(website)].filter(Boolean);
   for (const host of hosts) {
     const client = known.find((k) => [...k.domains].some((d) => host === d || host.endsWith(`.${d}`)));
@@ -121,10 +122,18 @@ export function matchClient({ company = '', payer = '', email = '', website = ''
     const client = known.find((k) => k.labels.has(name));
     if (client) return { client, sure: true, why: 'the name is the same' };
   }
-  const words = ` ${title.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
-  const mentioned = known.find((k) =>
-    [...k.labels].some((l) => l.length > 2 && !COMMON_WORDS.has(l) && words.includes(` ${l} `)),
-  );
+  const mentionedIn = (/** @type {string} */ text) => {
+    const words = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+    return known.find((k) =>
+      [...k.labels].some((l) => l.length > 2 && !COMMON_WORDS.has(l) && words.includes(` ${l} `)),
+    );
+  };
+  // Someone can pay for a second company of theirs. Then the payment names it, or their email does.
+  for (const before of company || hosts.length ? [] : earlier) {
+    const client = mentionedIn(before);
+    if (client) return { client, sure: true, why: `the same person paid for “${before}” before` };
+  }
+  const mentioned = mentionedIn(title);
   return mentioned ? { client: mentioned, sure: false, why: 'the title mentions them' } : null;
 }
 

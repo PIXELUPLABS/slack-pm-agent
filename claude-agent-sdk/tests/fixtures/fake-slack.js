@@ -156,7 +156,7 @@ export function fakeSlack(messages) {
         // Never the same twice, as in Slack.
         const ts = tsOf(clock.now + ++posted);
         store[args.channel].push({ type: 'message', user: BOT, bot_id: 'B1', ts, ...args });
-        return { ok: true, ts };
+        return { ok: true, channel: args.channel, ts };
       }),
       // As Slack does it: metadata that is left out stays, blocks that are left out go.
       update: mock.fn(async (/** @type {any} */ { channel, ts, text, blocks, metadata }) => {

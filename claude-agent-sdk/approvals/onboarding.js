@@ -7,6 +7,8 @@ import { knownClients, matchClient, squash } from './onboarding-match.js';
 import {
   assertOurs,
   channelNames,
+  channelsOf,
+  dismissLabel,
   fieldProblems,
   firstNames,
   loadCard,
@@ -21,7 +23,8 @@ import {
 import { welcomeMessage } from './onboarding-welcome.js';
 
 /**
- * Setting up a new client: two channels, the team, the client's invite, the dashboard and a welcome draft.
+ * Setting up a new client: two channels, the team, the client's invite, the dashboard and a welcome draft. Or, when
+ * that is all someone asked for, only the channels with the team in them.
  *
  * THE ONLY CODE THAT CREATES CHANNELS OR INVITES ANYONE. It runs when an approver taps Approve on a card
  * (`onboarding-record.js`), and trusts nothing it is told except who tapped, on which card, and which version of it
@@ -48,7 +51,7 @@ const inFlight = new Set();
 /** @typedef {import('./onboarding-record.js').Steps} Steps */
 /** @typedef {import('../schedules/draft-pipeline.js').WorkspaceChannel} WorkspaceChannel */
 /** @typedef {{ info: Function, error: Function }} Logger */
-/** @typedef {{ name: string, website: string, email: string, key: string, designers: string[] }} Typed */
+/** @typedef {{ name: string, website: string, email: string, key: string, designers: string[], just?: Onboarding['just'] }} Typed - Without `just`, a card keeps what it had. */
 
 /** What a Slack error means for the person reading the card. @type {Record<string, string>} */
 const MEANING = {
@@ -83,25 +86,61 @@ export function surroundings({ conventions, channels, record }) {
     { company: record.name, email: record.email, website: record.website, title: record.title },
     knownClients(conventions, channels.values()),
   );
+  const before = record.paid_before;
   const note = !match
-    ? ''
+    ? before && `They paid us before, for “${before}”. If you work with them now, tap “${dismissLabel(record)}”.`
     : match.sure
       ? `This looks like ${match.client.name}, who we already work with: ${match.why}.`
-      : `This may be ${match.client.name}, who we already work with: ${match.why}. If so, tap “Not a new client”.`;
+      : `This may be ${match.client.name}, who we already work with: ${match.why}. If so, tap “${dismissLabel(record)}”.`;
   return { found_internal: named(channels, names.internal), found_client: named(channels, names.client), note };
 }
 
 /** The short name suggested for a client, in the style of the channels we have: "Fuse AI" → "fuseai". @param {string} name */
 export const suggestKey = (name) => squash(name.normalize('NFKD')).slice(0, 40);
 
+/** @typedef {{ problems: Record<string, string> } | { card: Card }} Saved - `problems` by field. */
+
 /**
- * Save what someone typed into the form: a change to a card, or a new card when there is none.
+ * Save what an approver typed into the form, or asked for in the card's thread: a change to a card, or a new card
+ * when there is none.
  * @param {{ client: WebClient, conventions: Conventions, userId: string, typed: Typed, channelId?: string, ts?: string, rev?: number }} args
- * @returns {Promise<{ problems: Record<string, string> } | { card: Card }>} `problems` by field; `form` for the whole.
+ * @returns {Promise<Saved>}
  */
-export async function submitForm({ client, conventions, userId, typed, channelId, ts, rev }) {
+export async function submitForm(args) {
+  const { approvers } = onboardingSettings(args.conventions);
+  if (!approvers.includes(args.userId)) return { problems: { name: 'Only an approver can do this.' } };
+  return saveTyped(args);
+}
+
+/**
+ * Someone on the team asks for a client's channels, or for the whole setup. It only makes a new card: an approver
+ * still has to approve it, so anyone on the team may ask.
+ * @param {{ client: WebClient, conventions: Conventions, userId: string, typed: Typed }} args
+ * @returns {Promise<Saved>}
+ */
+export async function askForChannels({ client, conventions, userId, typed }) {
+  if (!onboardingSettings(conventions).enabled) return { problems: { name: 'Client onboarding is switched off.' } };
+  const people = createPeople({ client, conventions, ...(await whoAmI(client)) });
+  const { side, isBot } = await people.get(userId);
+  if (side !== 'team' || isBot) return { problems: { name: 'Only someone on our team can ask for this.' } };
+  const key = typed.key || suggestKey(typed.name);
+  if (typed.just) {
+    const channels = await listChannels(client);
+    const names = channelsOf({ just: typed.just }).map((kind) => channelNames(key)[kind]);
+    if (names.every((name) => named(channels, name))) {
+      const which = names.map((name) => `<#${named(channels, name)}>`).join(' and ');
+      return { problems: { key: `${which} already exist${names.length > 1 ? '' : 's'}.` } };
+    }
+  }
+  return saveTyped({ client, conventions, userId, typed: { ...typed, key } });
+}
+
+/**
+ * @param {{ client: WebClient, conventions: Conventions, userId: string, typed: Typed, channelId?: string, ts?: string, rev?: number }} args
+ * @returns {Promise<Saved>}
+ */
+async function saveTyped({ client, conventions, userId, typed, channelId, ts, rev }) {
   const settings = onboardingSettings(conventions);
-  if (!settings.approvers.includes(userId)) return { problems: { name: 'Only an approver can do this.' } };
   const { teamId, botUserId } = await whoAmI(client);
   const clean = {
     name: typed.name.replace(/\s+/g, ' ').trim().slice(0, 80),
@@ -134,6 +173,7 @@ export async function submitForm({ client, conventions, userId, typed, channelId
   const record = {
     ...base,
     ...clean,
+    just: typed.just ?? base.just,
     status: /** @type {const} */ ('waiting'),
     problems: [],
     steps: {},
@@ -238,7 +278,8 @@ export async function approveOnboarding({
 async function setUp({ client, conventions, card: first, botUserId, userId, logger, now, sender, makeDashboard }) {
   const settings = onboardingSettings(conventions);
   let card = first;
-  const { key, name, email, website, designers } = card.record;
+  const { key, name, email, website, designers, just } = card.record;
+  const kinds = channelsOf(card.record);
   const names = channelNames(key);
   /** @type {Steps} */
   const steps = { ...card.record.steps };
@@ -248,7 +289,7 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
 
   // The channels must be as the card showed them, or be ones an earlier run of this very card made.
   const channels = await listChannels(client);
-  for (const kind of /** @type {const} */ (['internal', 'client'])) {
+  for (const kind of kinds) {
     const there = named(channels, names[kind]);
     if (steps[kind] || there === card.record[`found_${kind}`]) continue;
     const info = there ? /** @type {any} */ ((await client.conversations.info({ channel: there })).channel) : null;
@@ -271,13 +312,15 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
   logger.info(`Onboarding ${key}: approved by ${userId}${card.record.test ? ' (test run)' : ''}.`);
 
   if (card.record.test) {
-    await client.chat.postMessage({
-      channel: card.channelId,
-      thread_ts: card.ts,
-      text: welcomeMessage({ name, website }),
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+    if (!just) {
+      await client.chat.postMessage({
+        channel: card.channelId,
+        thread_ts: card.ts,
+        text: welcomeMessage({ name, website }),
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+    }
     await save({ status: 'done' });
     return '';
   }
@@ -294,7 +337,7 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
     await save();
   };
 
-  for (const kind of /** @type {const} */ (['internal', 'client'])) {
+  for (const kind of kinds) {
     if (steps[kind]) continue;
     await attempt(`#${names[kind]}`, async () => {
       const found = card.record[`found_${kind}`];
@@ -315,7 +358,7 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
     await attempt('Inviting the team', async () => {
       /** @type {string[]} */
       const missed = [];
-      for (const kind of /** @type {const} */ (['internal', 'client'])) {
+      for (const kind of kinds) {
         const channel = steps[kind];
         if (!channel) continue;
         for (const user of team) {
@@ -331,9 +374,16 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
         }
       }
       if (missed.length) throw new Error(`I couldn’t add ${missed.join(', ')}`);
-      steps.team = Boolean(steps.internal && steps.client);
+      steps.team = kinds.every((kind) => steps[kind]);
     });
   }
+
+  const finish = async () => {
+    await save({ status: problems.length ? 'partly' : 'done', problems });
+    logger.info(`Onboarding ${key}: ${problems.length ? `partly done, ${problems.length} problem(s)` : 'done'}.`);
+    return '';
+  };
+  if (just) return await finish();
 
   if (!email) steps.invite = 'none';
   else if (steps.client && steps.invite !== 'sent') {
@@ -370,9 +420,7 @@ async function setUp({ client, conventions, card: first, botUserId, userId, logg
     });
   }
 
-  await save({ status: problems.length ? 'partly' : 'done', problems });
-  logger.info(`Onboarding ${key}: ${problems.length ? `partly done, ${problems.length} problem(s)` : 'done'}.`);
-  return '';
+  return await finish();
 }
 
 /**

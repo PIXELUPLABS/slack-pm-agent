@@ -1,4 +1,5 @@
 import { handleContraFinish } from './contra-signin.js';
+import { handleDraftForm } from './draft-form.js';
 import { handleIssueSubmission } from './issue-modal.js';
 import { handleOnboardingForm } from './onboarding-form.js';
 
@@ -10,5 +11,6 @@ import { handleOnboardingForm } from './onboarding-form.js';
 export function register(app) {
   app.view('issue_submission', handleIssueSubmission);
   app.view('onboarding_form', handleOnboardingForm);
+  app.view('draft_form', handleDraftForm);
   app.view('contra_finish', handleContraFinish);
 }

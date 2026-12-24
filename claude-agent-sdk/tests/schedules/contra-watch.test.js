@@ -35,7 +35,7 @@ const paid = (id, over = {}) => ({
   email: 'jo@zeta.example',
   website: '',
   title: 'Brand sprint',
-  amount: '4242',
+  earlier: [],
   ...over,
 });
 
@@ -47,10 +47,8 @@ const reading = (payments, source = {}) => ({
     {
       tool: 'list_contractor_transactions',
       rows: payments.length,
-      payments,
-      statuses: [],
+      payments: payments.length,
       unreadable: [],
-      fields: [],
       error: '',
       ...source,
     },
@@ -81,7 +79,6 @@ describe('watching Contra', () => {
       [record.name, record.key, record.email, record.website, record.status],
       ['Zeta', 'zeta', 'jo@zeta.example', 'zeta.example', 'waiting'],
     );
-    assert.ok(!JSON.stringify(store[SALES]).includes('4242'), 'no amount is shown or stored');
   });
 
   it('only notes a payment from a client we have', async () => {
@@ -112,6 +109,33 @@ describe('watching Contra', () => {
     });
     assert.strictEqual((await check([paid('3')])).known, 1);
     assert.match(JSON.stringify(store[SALES][2].blocks), /aren’t a new client/);
+  });
+
+  it('knows a payer again by name, since most payments come without an email', async () => {
+    const { store, check } = workspace();
+    const unnamed = { company: '', email: '', title: 'Retainer' };
+    assert.strictEqual((await check([paid('1', unnamed)])).cards, 1);
+    assert.strictEqual((await check([paid('2', unnamed)])).known, 1);
+    assert.strictEqual((await check([paid('3', { ...unnamed, payer: 'Al Doe' })])).cards, 1);
+    assert.strictEqual(store[SALES].length, 3);
+  });
+
+  it('makes a card for a second company of the same person', async () => {
+    const { check } = workspace();
+    const [one, two] = ['Zeta', 'Yotta'].map((company, i) => paid(String(i), { company, email: '' }));
+    assert.strictEqual((await check([one, two])).cards, 2);
+  });
+
+  it('goes by what the same person paid for before', async () => {
+    const { store, check } = workspace();
+    const retainer = { company: '', email: '', title: 'Retainer' };
+    assert.strictEqual((await check([paid('1', { ...retainer, earlier: ['Acme: Brand sprint'] })])).known, 1);
+    assert.match(JSON.stringify(store[SALES][0].blocks), /the same person paid for “Acme: Brand sprint” before/);
+    const unknown = { ...retainer, payer: 'Al Doe', earlier: ['Yotta: Logo'] };
+    assert.strictEqual((await check([paid('2', unknown)])).cards, 1);
+    assert.match(JSON.stringify(store[SALES][1].blocks), /They paid us before, for “Yotta: Logo”/);
+    const second = { company: 'Omega', email: '', payer: 'Sam Doe', earlier: ['Acme: Brand sprint'] };
+    assert.strictEqual((await check([paid('3', second)])).cards, 1, 'a company we don’t know is new');
   });
 
   it('recognises a client it has set up itself', async () => {
@@ -166,17 +190,15 @@ describe('watching Contra', () => {
 describe('noticing that Contra can’t be read', () => {
   it('knows an empty account from answers it does not understand', () => {
     assert.strictEqual(readingProblem(reading([])), '');
-    assert.match(readingProblem(reading([], { rows: 2, unreadable: ['status X', 'status X'] })), /status X/);
-    assert.strictEqual(readingProblem(reading([], { rows: 2, unreadable: ['status X'] })), '');
+    assert.match(readingProblem(reading([], { rows: 2, unreadable: ['status X'] })), /status X/);
     assert.strictEqual(readingProblem(reading([], { error: 'timeout' })), 'timeout');
-    assert.match(readingProblem({ payments: [], tools: [], sources: [] }), /none of the payment lists/);
+    assert.match(readingProblem({ payments: [], tools: [], sources: [] }), /not there any more/);
   });
 
-  it('describes a new connection so a person can check it, without amounts', () => {
+  it('describes a new connection so a person can check it', () => {
     const text = describeConnection({ account: '@owner', reading: reading([paid('1')]), since: NOW });
     assert.match(text, /connected as @owner/);
     assert.match(text, /5 Jan: Zeta, Jo Doe, for “Brand sprint”/);
-    assert.match(text, /doesn’t show me new projects/);
-    assert.ok(!text.includes('4242'));
+    assert.match(text, /A new project counts once its first payment comes in/);
   });
 });

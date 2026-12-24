@@ -54,7 +54,10 @@ const MAX_KEY = 60;
  * @property {string} title - What was paid for.
  * @property {number} paid_at
  * @property {string} payer
+ * @property {string} paid_before - What else the same person paid us for, or ''.
  * @property {string} started_by - Slack user ID, when it was started by hand.
+ * @property {'' | 'both' | 'internal' | 'client'} just - Only make these channels: nobody from the client is invited,
+ *   and there is no dashboard or welcome. '' is the full setup.
  * @property {string} note - A warning shown on the card. For `existing`: how we know them.
  * @property {string} found_internal - The channel that already had this name when the card was drawn, or ''.
  * @property {string} found_client
@@ -108,7 +111,9 @@ export const newRecord = (fields) => ({
   title: '',
   paid_at: 0,
   payer: '',
+  paid_before: '',
   started_by: '',
+  just: '',
   note: '',
   found_internal: '',
   found_client: '',
@@ -123,6 +128,9 @@ export const newRecord = (fields) => ({
 
 /** @param {string} key */
 export const channelNames = (key) => ({ internal: `${key}-internal`, client: `${key}-pixelup` });
+
+/** The channels a card is about. @param {Pick<Onboarding, 'just'>} r @returns {Array<'internal' | 'client'>} */
+export const channelsOf = ({ just }) => (just === 'internal' || just === 'client' ? [just] : ['internal', 'client']);
 
 /**
  * What is wrong with what was typed in, by field. Empty when it can be used.
@@ -317,6 +325,11 @@ export function notReady(r, settings) {
   return problems.length ? problems[0] : '';
 }
 
+/** @param {Pick<Onboarding, 'just'>} r */
+export const approveLabel = ({ just }) => (just ? 'Approve' : 'Approve and set up');
+/** @param {Pick<Onboarding, 'just'>} r */
+export const dismissLabel = ({ just }) => (just ? 'Not needed' : 'Not a new client');
+
 /** @param {Onboarding} r */
 function origin(r) {
   if (r.started_by) return `Started by <@${r.started_by}>`;
@@ -330,10 +343,16 @@ function stepLines(r) {
   const { steps } = r;
   const names = channelNames(r.key);
   const mark = (/** @type {any} */ ok, /** @type {string} */ text) => `${ok ? ':white_check_mark:' : ':x:'} ${text}`;
+  const kinds = channelsOf(r);
+  const made = kinds.map((kind) => {
+    const label = kind === 'internal' ? 'Team channel' : 'Client channel';
+    return mark(steps[kind], steps[kind] ? `${label}: <#${steps[kind]}>` : `${label} #${names[kind]}`);
+  });
+  const invited = mark(steps.team, kinds.length > 1 ? 'Team invited to both' : 'Team invited');
+  if (r.just) return [...made, invited];
   return [
-    mark(steps.internal, steps.internal ? `Team channel: <#${steps.internal}>` : `Team channel #${names.internal}`),
-    mark(steps.client, steps.client ? `Client channel: <#${steps.client}>` : `Client channel #${names.client}`),
-    mark(steps.team, 'Team invited to both'),
+    ...made,
+    invited,
     steps.invite === 'none'
       ? ':heavy_minus_sign: No client invite, because there was no email'
       : mark(steps.invite === 'sent', `Slack Connect invite to ${escapeMrkdwn(r.email)}`),
@@ -378,31 +397,49 @@ export async function drawCard({ client, settings, record: r }) {
     const names = channelNames(r.key || '…');
     const blocked = notReady(r, settings);
     const team = await firstNames(client, [...new Set([...settings.team, ...r.designers])]);
-    const reused = [r.found_internal && `#${names.internal}`, r.found_client && `#${names.client}`].filter(Boolean);
+    const kinds = channelsOf(r);
+    const reused = kinds.filter((kind) => r[`found_${kind}`]).map((kind) => `#${names[kind]}`);
     const warnings = [
       r.note && escapeMrkdwn(r.note),
       reused.length &&
-        `${list(/** @type {string[]} */ (reused))} already ${reused.length > 1 ? 'exist' : 'exists'}. I’d use ${reused.length > 1 ? 'them' : 'it'}, so check ${reused.length > 1 ? 'they belong' : 'it belongs'} to this client.`,
-      !r.designers.length && 'No designers picked yet. Add them with Edit.',
-      !r.email && 'No contact email, so nobody from the client would be invited. Add it with Edit.',
-      blocked && `${blocked} Use Edit.`,
+        `${list(reused)} already ${reused.length > 1 ? 'exist' : 'exists'}. I’d use ${reused.length > 1 ? 'them' : 'it'}, so check ${reused.length > 1 ? 'they belong' : 'it belongs'} to this client.`,
+      // A shared channel lives in the workspace that made it, and Slack only shows it to its members.
+      kinds.includes('client') &&
+        !r.found_client &&
+        'I can’t see a client channel for them. If you already share one, add me to it first, or I’d make a second.',
+      !r.designers.length && 'No designers picked yet.',
+      !r.just && !r.email && 'No contact email, so nobody from the client would be invited.',
+      r.just &&
+        r.email &&
+        `I’d only make channels, so ${escapeMrkdwn(r.email)} isn’t invited. Reply “full setup” if they should be.`,
+      blocked,
     ].filter(Boolean);
     const effect = r.test
       ? 'This is a test run. Approving shows what I would do, but creates nothing and invites nobody.'
-      : r.email
-        ? `Approving creates the channels and sends a Slack Connect invite to *${escapeMrkdwn(r.email)}*.`
-        : 'Approving creates the channels.';
+      : r.just
+        ? `Approving ${reused.length === kinds.length ? 'adds the team to' : 'makes'} ${list(kinds.map((kind) => `#${names[kind]}`))}${reused.length === kinds.length ? '' : ' and adds the team'}. Nobody from the client is invited.`
+        : r.email
+          ? `Approving creates the channels and sends a Slack Connect invite to *${escapeMrkdwn(r.email)}*.`
+          : 'Approving creates the channels.';
     return {
-      text: `New client to set up: ${name}`,
+      text: r.just ? `Channels to make for ${name}` : `New client to set up: ${name}`,
       blocks: [
-        section(`:wave: *New client: ${name}*\n${origin(r)}.`),
+        section(
+          `${r.just ? `:open_file_folder: *Channels for ${name}*` : `:wave: *New client: ${name}*`}\n${origin(r)}.`,
+        ),
         {
           type: 'section',
           fields: [
-            ['Contact', escapeMrkdwn(r.email) || 'None'],
-            ['Website', escapeMrkdwn(r.website) || 'None'],
-            ['Team channel', `#${names.internal}${r.found_internal ? ' (exists)' : ''}`],
-            ['Client channel', `#${names.client}${r.found_client ? ' (exists)' : ''}`],
+            ...(r.just
+              ? []
+              : [
+                  ['Contact', escapeMrkdwn(r.email) || 'None'],
+                  ['Website', escapeMrkdwn(r.website) || 'None'],
+                ]),
+            ...kinds.map((kind) => [
+              kind === 'internal' ? 'Team channel' : 'Client channel',
+              `#${names[kind]}${r[`found_${kind}`] ? ' (exists)' : ''}`,
+            ]),
             ['Team', list(team) || 'Nobody'],
           ].map(([label, value]) => ({ type: 'mrkdwn', text: `*${label}*\n${value}` })),
         },
@@ -411,10 +448,11 @@ export async function drawCard({ client, settings, record: r }) {
           `${settings.approvers.map((a) => `<@${a}>`).join(' ')} ${blocked ? 'This needs a few details first.' : effect}`,
         ),
         actions(
-          ...(blocked ? [] : [button('onboarding_approve', 'Approve and set up', r, 'primary')]),
+          ...(blocked ? [] : [button('onboarding_approve', approveLabel(r), r, 'primary')]),
           button('onboarding_edit', 'Edit', r),
-          button('onboarding_dismiss', 'Not a new client', r),
+          button('onboarding_dismiss', dismissLabel(r), r),
         ),
+        small('To add or change something, reply in this thread or tap Edit.'),
       ],
     };
   }
@@ -432,31 +470,33 @@ export async function drawCard({ client, settings, record: r }) {
   }
   if (r.test) {
     const names = channelNames(r.key);
+    const channels = channelsOf(r).map((kind) => `${r[`found_${kind}`] ? 'Used' : 'Created'} #${names[kind]}`);
+    const rest = r.just
+      ? ['Invited the team']
+      : [
+          'Invited the team to both',
+          r.email ? `Sent a Slack Connect invite to ${escapeMrkdwn(r.email)}` : 'Invited nobody from the client',
+          `${settings.createDashboard ? 'Made' : 'Asked for'} the dashboard “${r.key}”`,
+          'Drafted the welcome message, which is in this thread',
+        ];
     return {
       text: `Test run for ${name}`,
       blocks: [
         section(
           `:test_tube: *Test run for ${name}.*${by} Nothing was created. For real, I would have:\n` +
-            [
-              `${r.found_internal ? 'Used' : 'Created'} #${names.internal} and ${r.found_client ? 'used' : 'created'} #${names.client}`,
-              'Invited the team to both',
-              r.email ? `Sent a Slack Connect invite to ${escapeMrkdwn(r.email)}` : 'Invited nobody from the client',
-              `${settings.createDashboard ? 'Made' : 'Asked for'} the dashboard “${r.key}”`,
-              'Drafted the welcome message, which is in this thread',
-            ]
-              .map((l) => `• ${l}`)
-              .join('\n'),
+            [...channels, ...rest].map((l) => `• ${l}`).join('\n'),
         ),
       ],
     };
   }
   const failed = r.status === 'partly';
+  const [ready, unfinished] = r.just
+    ? [`The channels for ${name} are ready`, `The channels for ${name} are only partly ready`]
+    : [`${name} is set up`, `${name} is only partly set up`];
   return {
-    text: failed ? `${name} is only partly set up` : `${name} is set up`,
+    text: failed ? unfinished : ready,
     blocks: [
-      section(
-        `${failed ? `:warning: *${name} is only partly set up.*` : `:tada: *${name} is set up.*`}${by}\n${stepLines(r).join('\n')}`,
-      ),
+      section(`${failed ? `:warning: *${unfinished}.*` : `:tada: *${ready}.*`}${by}\n${stepLines(r).join('\n')}`),
       ...(r.problems.length
         ? [
             section(

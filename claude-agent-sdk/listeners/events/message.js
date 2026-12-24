@@ -1,4 +1,6 @@
 import { runPixelupAgent } from '../../agent/index.js';
+import { describeWaiting } from '../../approvals/proposal-versions.js';
+import { proposalStore } from '../../approvals/store.js';
 import { loadConventions } from '../../config/index.js';
 import { canBotPostInChannel } from '../../config/resolver.js';
 import { sessionStore } from '../../thread-context/index.js';
@@ -15,6 +17,13 @@ export function isProcessableMessage(event) {
   const subtype = /** @type {any} */ (event).subtype;
   return subtype === undefined || subtype === 'file_share';
 }
+
+/**
+ * A thread reply that was also sent to the channel.
+ * @param {import('@slack/types').MessageEvent} event
+ * @returns {event is import('@slack/types').GenericMessageEvent} Typed as a plain message: it has the same fields.
+ */
+const isThreadBroadcast = (event) => /** @type {any} */ (event).subtype === 'thread_broadcast';
 
 /**
  * Reporting keywords the team uses to file issues about the bot itself:
@@ -80,13 +89,27 @@ function getIssueMetadata(event) {
 }
 
 /**
+ * Whether this handler answers every reply in a channel thread, tagged or not.
+ * Dashboard cards are left to `card-replies.js`.
+ * @param {string} channelId
+ * @param {string} threadTs
+ * @returns {boolean}
+ */
+export function isEngaged(channelId, threadTs) {
+  const waiting = proposalStore.waitingIn(channelId, threadTs);
+  if (waiting.some((p) => p.type === 'dashboard_sync')) return false;
+  return waiting.length > 0 || sessionStore.getSession(channelId, threadTs) !== null;
+}
+
+/**
  * Handle messages sent to Pixelup Bot via DM or in threads the bot is part of.
  * @param {import('@slack/bolt').AllMiddlewareArgs & import('@slack/bolt').SlackEventMiddlewareArgs<'message'>} args
  * @returns {Promise<void>}
  */
 export async function handleMessage({ client, context, event, logger, say, sayStream, setStatus }) {
-  // Skip message subtypes (edits, deletes, etc.) — but keep file shares.
-  if (!isProcessableMessage(event)) return;
+  // Skip message subtypes (edits, deletes, etc.) — but keep file shares, and
+  // thread replies that were also sent to the channel.
+  if (!isProcessableMessage(event) && !isThreadBroadcast(event)) return;
 
   // Enforced in code: outside DMs the bot converses in any channel it has been
   // invited to. Client-facing channels stay read-only — it reads them via
@@ -118,9 +141,9 @@ export async function handleMessage({ client, context, event, logger, say, saySt
   if (isDm) {
     // DMs are always handled
   } else if (isThreadReply) {
-    // Channel thread replies are handled only if the bot is already engaged
-    const session = sessionStore.getSession(event.channel, /** @type {string} */ (event.thread_ts));
-    if (session === null) return;
+    // Channel thread replies are handled only if the bot is already engaged:
+    // it talked here before, or a card of its own is waiting for approval.
+    if (!isEngaged(event.channel, /** @type {string} */ (event.thread_ts))) return;
   } else {
     // Top-level channel messages are handled by app_mentioned
     return;
@@ -142,6 +165,9 @@ export async function handleMessage({ client, context, event, logger, say, saySt
       const fileList = knownFiles.map((f) => `- ${f.name} (id: ${f.id}, type: ${f.mimetype})`).join('\n');
       text += `\n\n[Files shared in this thread (readable with read_shared_file):\n${fileList}]`;
     }
+
+    // A card that waits in this thread can be changed by asking for it here.
+    text += describeWaiting(proposalStore.waitingIn(channelId, threadTs));
 
     // "bug:" / "feature:" is the team's shorthand for reporting the BOT itself.
     // Matching here means the kind never depends on the model's judgement.

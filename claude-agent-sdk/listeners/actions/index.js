@@ -1,5 +1,5 @@
 import { handleProposalApprove, handleProposalReject } from './approval-buttons.js';
-import { handleDraftApprove, handleDraftReject } from './draft-buttons.js';
+import { handleDraftApprove, handleDraftEdit, handleDraftReject } from './draft-buttons.js';
 import { handleFeedbackButton } from './feedback-buttons.js';
 import { handleIssueButton } from './issue-buttons.js';
 import {
@@ -21,6 +21,7 @@ export function register(app) {
   app.action('proposal_approve', handleProposalApprove);
   app.action('proposal_reject', handleProposalReject);
   app.action('draft_approve', handleDraftApprove);
+  app.action('draft_edit', handleDraftEdit);
   app.action('draft_reject', handleDraftReject);
   app.action('onboarding_approve', handleOnboardingApprove);
   app.action('onboarding_edit', handleOnboardingEdit);

@@ -11,10 +11,13 @@ import { randomUUID } from 'node:crypto';
  * @property {any} payload - Structured JSON describing exactly what will be written.
  * @property {string} requesterId - Slack user ID that triggered the proposal.
  * @property {string} [clientKey]
- * @property {'pending' | 'approved' | 'rejected' | 'executed' | 'failed'} status
+ * @property {'pending' | 'approved' | 'rejected' | 'executed' | 'failed' | 'replaced'} status - `replaced`: someone
+ *   asked for a change, and a newer card took its place.
  * @property {number} createdAt
+ * @property {number} version - 1, and one more each time it is changed.
  * @property {string} [channelId] - Where the approval card was posted.
  * @property {string} [messageTs]
+ * @property {string} [threadTs] - The thread the card is in. Without it, the card starts its own.
  */
 
 /**
@@ -37,7 +40,7 @@ export class ProposalStore {
   }
 
   /**
-   * @param {{ type: ProposalType, payload: any, requesterId: string, clientKey?: string }} fields
+   * @param {{ type: ProposalType, payload: any, requesterId: string, clientKey?: string, version?: number }} fields
    * @returns {Proposal}
    */
   create(fields) {
@@ -50,6 +53,7 @@ export class ProposalStore {
       clientKey: fields.clientKey,
       status: 'pending',
       createdAt: Date.now(),
+      version: fields.version ?? 1,
     };
     this._store.set(proposal.id, proposal);
     this._cleanup();
@@ -85,14 +89,32 @@ export class ProposalStore {
    * @param {string} id
    * @param {string} channelId
    * @param {string} messageTs
+   * @param {string} [threadTs] - The thread it was posted in, if any.
    * @returns {void}
    */
-  attachMessage(id, channelId, messageTs) {
+  attachMessage(id, channelId, messageTs, threadTs) {
     const proposal = this._store.get(id);
     if (proposal) {
       proposal.channelId = channelId;
       proposal.messageTs = messageTs;
+      proposal.threadTs = threadTs;
     }
+  }
+
+  /**
+   * The cards waiting in a thread, oldest first: the one that started it, or ones posted in it.
+   * @param {string} channelId
+   * @param {string | undefined} threadTs
+   * @returns {Proposal[]}
+   */
+  waitingIn(channelId, threadTs) {
+    if (!threadTs) return [];
+    return [...this._store.values()].filter(
+      (p) =>
+        p.channelId === channelId &&
+        (p.threadTs === threadTs || p.messageTs === threadTs) &&
+        this.get(p.id)?.status === 'pending',
+    );
   }
 
   /**

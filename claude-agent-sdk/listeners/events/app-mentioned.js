@@ -5,6 +5,8 @@ import { loadConventions } from '../../config/index.js';
 import { canBotPostInChannel } from '../../config/resolver.js';
 import { sessionStore } from '../../thread-context/index.js';
 import { buildFeedbackBlocks } from '../views/feedback-builder.js';
+import { answersCardReplies } from './card-replies.js';
+import { isEngaged } from './message.js';
 
 /**
  * Every `<@ID>` mention in a leading run at the very start of the text
@@ -68,9 +70,14 @@ export async function handleAppMentioned({ client, context, event, logger, say, 
       return;
     }
 
-    // In the thread of a draft that waits for approval, a reply changes the draft, tagged or not.
-    if (event.thread_ts && holdsDrafts(loadConventions(), channelId)) {
-      if (await isDraftThread({ client, channelId, rootTs: event.thread_ts })) return;
+    // Slack sends a tagged reply twice: here, and as a message. Where the message listeners answer every reply (a
+    // conversation with the bot, or a card or draft that waits for approval), this one stays out.
+    if (event.thread_ts) {
+      const conventions = loadConventions();
+      const at = { client, channelId, threadTs: event.thread_ts };
+      if (isEngaged(channelId, event.thread_ts)) return;
+      if (await answersCardReplies({ ...at, conventions, botUserId: context.botUserId })) return;
+      if (holdsDrafts(conventions, channelId) && (await isDraftThread({ ...at, rootTs: event.thread_ts }))) return;
     }
 
     const threadTs = event.thread_ts || event.ts;

@@ -14,8 +14,9 @@ import {
   postCard,
   recentCards,
 } from '../approvals/onboarding-record.js';
+import { catchUpOnReplies } from '../approvals/onboarding-thread.js';
 import { loadConventions } from '../config/index.js';
-import { contraAccount, PROJECT_TOOLS, readContra, withContra } from '../integrations/contra.js';
+import { contraAccount, readContra, withContra } from '../integrations/contra.js';
 import { ContraAuthError, contraStatus, saveContraAccount } from '../integrations/contra-signin.js';
 import { DAY_MS, findOwnPosts, listChannels } from './draft-pipeline.js';
 
@@ -46,20 +47,20 @@ const FAILURES_BEFORE_ALERT = 12;
 /** @typedef {{ info: Function, error: Function }} Logger */
 /** @typedef {Awaited<ReturnType<typeof readContra>>} ContraReading */
 
-/** @param {string[]} ownDomains @returns {Promise<ContraReading>} */
-const readNow = (ownDomains) => withContra((session) => readContra(session, { ownDomains }));
+/** @param {{ ownDomains: string[], since: number }} options @returns {Promise<ContraReading>} */
+const readNow = (options) => withContra((session) => readContra(session, options));
 
 /**
- * Rows were there and not one could be understood, or every list failed.
+ * The list is gone or failed, or it has recent entries of a kind this doesn't know. Those could be new clients.
  * @param {ContraReading} reading
  * @returns {string} What is wrong, or ''.
  */
 export function readingProblem({ sources }) {
-  if (!sources.length) return 'none of the payment lists I know are there any more';
-  if (sources.every((s) => s.error)) return sources[0].error;
-  const rows = sources.reduce((n, s) => n + s.rows, 0);
-  const unread = sources.flatMap((s) => s.unreadable);
-  return rows && unread.length === rows ? `I don’t understand the payments it lists (${unread[0]})` : '';
+  if (!sources.length) return 'the list of payments I read is not there any more';
+  const failed = sources.find((s) => s.error);
+  if (failed) return failed.error;
+  const [unread] = sources.flatMap((s) => s.unreadable);
+  return unread ? `I don’t understand some of the entries it lists (${unread})` : '';
 }
 
 /** Why a payer who already has a card needs no other one. @type {Record<string, string>} */
@@ -75,11 +76,15 @@ const HAS_CARD = {
 function cardFor(p, cards) {
   const domain = companyDomain(p.email) || hostOf(p.website);
   const name = squash(suggestName(p));
+  const payer = squash(p.payer);
+  // The same person can pay for two companies, so their name only counts while no two companies are named.
+  const other = (/** @type {Card['record']} */ r) => name && r.name && squash(r.name) !== name;
   return cards.find(
     ({ record: r }) =>
       HAS_CARD[r.status] &&
       ((p.email && r.email === p.email) ||
         (domain && (companyDomain(r.email) === domain || hostOf(r.website) === domain)) ||
+        (payer && squash(r.payer) === payer && !other(r)) ||
         (name && (squash(r.name) === name || r.key === name))),
   );
 }
@@ -97,14 +102,14 @@ export async function checkContra({
   read = readNow,
 }) {
   const settings = onboardingSettings(conventions);
-  const reading = await read(settings.ownDomains);
+  const since = Math.max(settings.paymentsSince, now - LOOKBACK_MS);
+  const reading = await read({ ownDomains: settings.ownDomains, since });
   const problem = readingProblem(reading);
   for (const s of reading.sources) {
     if (s.error) logger.error(`Contra ${s.tool}: ${s.error}`);
     else if (s.unreadable.length) logger.error(`Contra ${s.tool}: ${s.unreadable.length} of ${s.rows} not understood.`);
   }
 
-  const since = Math.max(settings.paymentsSince, now - LOOKBACK_MS);
   const recent = reading.payments.filter((p) => p.paidAt >= since);
   if (!recent.length) return { cards: 0, known: 0, problem };
   const cards = await recentCards({ client, settings, now });
@@ -127,6 +132,7 @@ export async function checkContra({
       title: p.title,
       paid_at: p.paidAt,
       payer: p.payer,
+      paid_before: p.earlier[0] || '',
       test: settings.dryRun,
     };
     const open = cardFor(p, cards);
@@ -206,22 +212,19 @@ export function describeConnection({ account, reading, since }) {
   const clean = (/** @type {string} */ s) => s.replace(/[<>&*_`~]/g, '');
   const problem = readingProblem(reading);
   const latest = [...reading.payments].sort((a, b) => b.paidAt - a.paidAt).slice(0, 3);
-  const projects = reading.sources.some((s) => PROJECT_TOOLS.includes(s.tool) && !s.error);
-  const unread = reading.sources.reduce((n, s) => n + s.unreadable.length, 0);
   return [
     `:link: *Contra is connected${account ? ` as ${clean(account)}` : ''}.*`,
     problem
       ? `:warning: But I can’t use it yet: ${clean(problem)}.`
       : latest.length
-        ? `I can see ${reading.payments.length} payment${reading.payments.length === 1 ? '' : 's'}. Please check that the latest look right:\n${latest
+        ? `I can see client payments. Please check that the latest look right:\n${latest
             .map((p) => {
               const who = [suggestName(p), p.payer].filter(Boolean).join(', ') || 'payer not named';
               return `• ${dayOf(p.paidAt)}: ${clean(who)}${p.title ? `, for “${clean(p.title)}”` : ''}${p.email ? '' : ' (no email)'}`;
             })
             .join('\n')}`
         : 'I don’t see any payments in this account. Is it the one that gets the client payments?',
-    unread && !problem ? `:warning: ${unread} entries didn’t make sense to me, so I’d miss those.` : '',
-    projects ? '' : 'Contra doesn’t show me new projects, so a project counts once its first payment comes in.',
+    'A new project counts once its first payment comes in, because Contra doesn’t say when a project was made.',
     Number.isFinite(since) ? `New clients get a card for payments from ${dayOf(since)} on.` : '',
   ]
     .filter(Boolean)
@@ -239,10 +242,12 @@ export async function announceConnection({ client, conventions = loadConventions
     const text = await withContra(async (session) => {
       const account = await contraAccount(session);
       saveContraAccount(account);
-      const reading = await readContra(session, { ownDomains: settings.ownDomains });
-      logger.info(
-        `Contra connected: ${JSON.stringify(reading.sources.map(({ payments, ...s }) => ({ ...s, payments: payments.length })))}`,
-      );
+      const reading = await readContra(session, {
+        ownDomains: settings.ownDomains,
+        since: settings.paymentsSince,
+        latest: 3,
+      });
+      logger.info(`Contra connected: ${JSON.stringify(reading.sources)}`);
       return describeConnection({ account, reading, since: settings.paymentsSince });
     });
     await postConnection({ client, conventions, state: 'connected', text });
@@ -283,6 +288,9 @@ export function startContraWatch(client, logger) {
     failures = 0;
   };
 
+  catchUpOnReplies({ client, conventions: loadConventions(), logger }).catch((e) =>
+    logger.error(`Could not look for replies on new client cards: ${e.message}`),
+  );
   const handle = setInterval(() => {
     if (running || Date.now() < nextAt) return;
     running = true;

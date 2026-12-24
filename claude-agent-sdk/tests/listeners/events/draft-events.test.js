@@ -5,7 +5,7 @@ import { loadConventions } from '../../../config/index.js';
 import { handleAppMentioned } from '../../../listeners/events/app-mentioned.js';
 import { handleClientReplyNotice } from '../../../listeners/events/client-reply-notice.js';
 import { handleDraftReply } from '../../../listeners/events/draft-replies.js';
-import { DAILY_EVENT } from '../../../schedules/draft-pipeline.js';
+import { DAILY_EVENT, UPDATE_EVENT } from '../../../schedules/draft-pipeline.js';
 import { BOT, fakeSlack, ist, said, TEAM } from '../../fixtures/fake-slack.js';
 
 // These run on the real config: live for every client.
@@ -139,5 +139,28 @@ describe('a reply in a draft’s thread', () => {
     await handleAppMentioned(given);
     assert.strictEqual(given.say.mock.callCount(), 0);
     assert.strictEqual(posts(slack).length, 0);
+  });
+});
+
+describe('a reply under a draft the designer sends by hand', () => {
+  it('changes the draft where it stands, and the agent stays out of it', async () => {
+    const slack = workspace();
+    const channel = alerts.test_channel;
+    const payload = { client: 'pvx', client_channel: pvx.client_channel, date: '2026-12-22', kind: 'draft' };
+    const draft = said(BOT, '2026-12-22 21:00', 'The old text', {
+      metadata: { event_type: UPDATE_EVENT, event_payload: payload },
+    });
+    slack.store[channel].push(draft);
+    const reply = said(pvx.lead_designer, '2026-12-23 12:00', `<@${BOT}> use this: The new text`, {
+      channel,
+      thread_ts: draft.ts,
+      parent_user_id: BOT,
+    });
+    await handleAppMentioned(args(slack, reply));
+    assert.strictEqual(posts(slack).length, 0);
+    await handleDraftReply(args(slack, reply));
+    assert.strictEqual(slack.store[channel][0].text, 'The new text');
+    assert.match(posts(slack)[0].text, /^Changed\./);
+    assert.strictEqual(slack.store[pvx.client_channel].length, 0);
   });
 });
