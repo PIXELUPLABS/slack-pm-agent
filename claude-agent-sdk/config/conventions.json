@@ -335,7 +335,7 @@
         "client_channel": "C0A78HG8GUF",
         "internal_channel": "C0869LPU5QD",
         "lead_designer": "U0AFB7QV8S0",
-        "active": true,
+        "active": false,
         "email_domains": ["greptile.com"]
       },
       "replay": {
@@ -453,7 +453,7 @@
     "check_minutes": 10
   },
   "client_sends": {
-    "live_clients": ["greptile", "replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "fuse", "abundant"],
+    "live_clients": ["replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "fuse", "abundant"],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder": false,
     "reminder_hour": 24,
