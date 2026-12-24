@@ -156,6 +156,29 @@ describe('a draft the designer sends by hand', () => {
     assert.strictEqual(s.query.mock.callCount(), 0);
   });
 
+  it('keeps taking changes when the text is long, and goes back when it can', async () => {
+    const line = (/** @type {number} */ i) =>
+      `• *Page ${i}:* ready, see <https://example.com/${i * 7919}|the “final” file>`;
+    const long = Array.from({ length: 70 }, (_, i) => line(i)).join('\n');
+    const s = await setUp();
+    assert.strictEqual(await s.save(long), '');
+    assert.strictEqual(await s.save(EDITED, { rev: '1', was: long }), '');
+    await s.reply(DESIGNER, s.draft, '2026-12-22 21:12', 'undo');
+    assert.deepStrictEqual(await s.tapEdit(), { text: long, rev: '3', sends: false });
+
+    // Too much to remember: no way back, but it still knows which draft this is.
+    const noise = Array.from({ length: 1400 }, (_, i) =>
+      Math.sin(i + 1)
+        .toString(36)
+        .slice(3, 9),
+    ).join('');
+    assert.strictEqual(await s.save(noise, { rev: '3', was: long }), '');
+    assert.strictEqual(await s.save(EDITED, { rev: '4', was: noise }), '');
+    await s.reply(DESIGNER, s.draft, '2026-12-22 21:14', 'undo');
+    assert.match(String(s.answers(s.draft).at(-1)), /no earlier version/);
+    assert.strictEqual(s.text(), EDITED);
+  });
+
   it('says that it does not send these, and says nothing to a reply that asks for nothing', async () => {
     const s = await setUp({ answers: { edit: { action: 'approve' } } });
     await s.reply(DESIGNER, s.draft, '2026-12-22 21:10', 'looks good, send it');

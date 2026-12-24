@@ -3,6 +3,7 @@ import { canBotPostInChannel, classifyChannelName } from '../config/resolver.js'
 import { isEmail } from '../integrations/contra-payments.js';
 import { findOwnPosts } from '../schedules/draft-pipeline.js';
 import { escapeMrkdwn } from './card-builder.js';
+import { fits, pack, unpack } from './hidden-data.js';
 import { hostOf, squash } from './onboarding-match.js';
 
 /**
@@ -28,7 +29,11 @@ const RESERVED = new Set(['pixelup', 'designengineering', 'content', 'team', 'sa
 /** Room for "-internal" in Slack's 80 characters. */
 const MAX_KEY = 60;
 /** Slack takes more, but cuts or splits long messages. */
-export const MAX_WELCOME_CHARS = 3500;
+const MAX_WELCOME_CHARS = 3500;
+/** How much of a card's hidden data the welcome may take, so that there is always room for the steps. */
+const MAX_WELCOME_PACKED = 2600;
+/** How much of what went wrong a card remembers. It shows all of it when it happens. */
+const MAX_PROBLEM_CHARS = 200;
 /** What fits in one block of a card. */
 const MAX_BLOCK_CHARS = 2900;
 
@@ -209,6 +214,9 @@ export async function isCardPlace({ client, settings, channelId }) {
 
 // ---- Reading and writing the card -----------------------------------------------------------------
 
+/** @param {string} data - Packed, or as plain JSON on cards from before 2026-12-25. @returns {Onboarding} */
+const readData = (data) => newRecord(JSON.parse(data.startsWith('{') ? data : unpack(data)));
+
 /**
  * The record on one of the bot's own cards, or null.
  * @param {any} m
@@ -218,7 +226,7 @@ export async function isCardPlace({ client, settings, channelId }) {
 function recordOf(m, botUserId) {
   if (m?.user !== botUserId || m.metadata?.event_type !== ONBOARDING_EVENT) return null;
   try {
-    return newRecord(JSON.parse(m.metadata.event_payload.data));
+    return readData(m.metadata.event_payload.data);
   } catch {
     return null;
   }
@@ -261,7 +269,7 @@ export async function recentCards({ client, settings, now = Date.now() }) {
     match: (payload) => typeof payload.data === 'string',
   });
   return posts
-    .map(({ ts, payload }) => ({ channelId, ts, record: newRecord(JSON.parse(payload.data)) }))
+    .map(({ ts, payload }) => ({ channelId, ts, record: readData(payload.data) }))
     .filter(({ record }) => record.test === settings.dryRun)
     .sort((a, b) => Number(b.ts) - Number(a.ts));
 }
@@ -294,10 +302,16 @@ export async function assertOurs({ client, conventions, channelId, name }) {
 }
 
 /** @param {Onboarding} record */
-const metadata = (record) => ({
-  event_type: ONBOARDING_EVENT,
-  event_payload: { id: record.id, status: record.status, data: JSON.stringify(record) },
-});
+function metadata(record) {
+  const problems = record.problems.map((p) => p.slice(0, MAX_PROBLEM_CHARS));
+  const data = pack(JSON.stringify({ ...record, problems }));
+  const all = { event_type: ONBOARDING_EVENT, event_payload: { id: record.id, status: record.status, data } };
+  if (!fits(all)) throw new Error('There is more on this card than Slack can keep');
+  return all;
+}
+
+/** Whether a welcome message can be posted, and kept on its card. @param {string} text */
+export const welcomeFits = (text) => text.length <= MAX_WELCOME_CHARS && pack(text).length <= MAX_WELCOME_PACKED;
 
 /**
  * @param {{ client: WebClient, conventions: Conventions, record: Onboarding }} args

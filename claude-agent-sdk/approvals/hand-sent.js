@@ -4,6 +4,7 @@ import { clientNames, postToTeam, updateTeamPost } from '../schedules/draft-pipe
 import { escapeMrkdwn } from './card-builder.js';
 import { asLines, CARD_REPLY_EVENT, inTurn, newReplies, readThread } from './card-replies.js';
 import { approversFor, isHandSent } from './draft-record.js';
+import { fits, pack, unpack } from './hidden-data.js';
 
 /**
  * Drafts the designer sends by hand: the Tuesday and Friday updates, and what a silence alert drafts.
@@ -20,8 +21,6 @@ const MAX_PLAIN_CHARS = 4000;
 const MAX_BLOCK_CHARS = 2900;
 /** Far more than an update needs. */
 export const MAX_HAND_CHARS = 10_000;
-/** Hidden metadata has a size limit of its own, so the text before a change is only kept up to here. */
-const MAX_KEPT_CHARS = 6000;
 /** The draft is posted right after its note. */
 const DRAFT_WITHIN_S = 10 * 60;
 const UNDO = /^\s*(?:<@[A-Z0-9]+>[\s,:]*)*(?:please\s+)?undo\b[^\n]{0,30}$/i;
@@ -140,9 +139,12 @@ const listed = (items) => items.join(', ').replace(/, ([^,]*)$/, ' and $1');
  * @param {HandDraft} hand
  * @param {string} text
  */
-async function change({ client, conventions, settings }, { channelId, draft, text: before }, text) {
+async function change({ client, conventions, settings }, { channelId, draft, text: was }, text) {
   const { event_type: eventType, event_payload: payload } = draft.metadata;
-  const { before: _, ...rest } = payload;
+  const { before: _before, was: _was, ...rest } = payload;
+  const about = { ...rest, rev: (payload.rev || 0) + 1 };
+  // For "undo". A text too long to keep can't be undone, but the draft still takes changes.
+  const withUndo = { ...about, was: pack(was) };
   await updateTeamPost({
     client,
     conventions,
@@ -151,7 +153,7 @@ async function change({ client, conventions, settings }, { channelId, draft, tex
     ts: draft.ts,
     ...asMessage(text),
     eventType,
-    payload: { ...rest, rev: (payload.rev || 0) + 1, ...(before.length <= MAX_KEPT_CHARS && { before }) },
+    payload: fits({ event_type: eventType, event_payload: withUndo }) ? withUndo : about,
   });
 }
 
@@ -270,9 +272,10 @@ async function workOut(d, hand, { fresh, earlier }) {
   for (const m of fresh) {
     for (const [, id] of (m.text || '').matchAll(/<@([A-Z0-9]+)/g)) await d.people.get(id);
   }
-  const { before } = hand.draft.metadata.event_payload;
+  const { was, before } = hand.draft.metadata.event_payload;
   if (UNDO.test(fresh.at(-1).text || '')) {
-    return before ? { text: before } : { say: "There's no earlier version to go back to." };
+    const earlierText = was ? unpack(was) : before;
+    return earlierText ? { text: earlierText } : { say: "There's no earlier version to go back to." };
   }
 
   /** @type {string[]} */

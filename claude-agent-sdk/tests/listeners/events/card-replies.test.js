@@ -121,7 +121,7 @@ describe('a new client’s card in a direct message', () => {
     assert.strictEqual(slack.client.reactions.add.mock.callCount(), 0);
     await handleCardReply(call);
     const [root, , answer] = slack.store[card.channelId];
-    assert.strictEqual(JSON.parse(root.metadata.event_payload.data).welcome, 'Hi');
+    assert.ok(root.blocks.some((/** @type {any} */ b) => b.text?.text === 'Hi'));
     assert.match(answer.text, /the welcome message is the new one/);
   });
 

@@ -13,7 +13,6 @@ import {
   fieldProblems,
   firstNames,
   loadCard,
-  MAX_WELCOME_CHARS,
   newRecord,
   notReady,
   onboardingSettings,
@@ -21,6 +20,7 @@ import {
   RUN_LIFE_MS,
   recentCards,
   saveCard,
+  welcomeFits,
 } from './onboarding-record.js';
 import { welcomeAfter, welcomeMessage } from './onboarding-welcome.js';
 
@@ -186,8 +186,8 @@ async function saveTyped({ client, conventions, userId, typed, channelId, ts, re
     for (const [, id] of given.matchAll(/<@([A-Z0-9]+)/g)) await people.get(id);
     given = withoutTags(given, people.nameOf).text;
     if (!given) problems.welcome = 'There is no text in the welcome message.';
-    else if (given.length > MAX_WELCOME_CHARS) {
-      problems.welcome = `That is ${given.length} characters, and I can post at most ${MAX_WELCOME_CHARS}. Shorten it.`;
+    else if (!welcomeFits(given)) {
+      problems.welcome = `That is ${given.length} characters, which is more than fits on a card. Shorten it.`;
     }
   }
   const card = channelId && ts ? await loadCard({ client, channelId, ts, botUserId }) : null;

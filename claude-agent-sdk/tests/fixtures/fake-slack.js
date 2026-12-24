@@ -86,6 +86,9 @@ export function fakeSlack(messages) {
     [BOT]: { id: BOT, team_id: TEAM, is_bot: true, profile: { real_name: 'PIXELUP LABS Agent' } },
     [OTHER_BOT]: { id: OTHER_BOT, team_id: TEAM, is_bot: true, profile: { real_name: 'Some App' } },
   };
+  // Slack keeps no metadata at all when there is too much, and says nothing about it.
+  const kept = (/** @type {any} */ metadata) =>
+    metadata && Buffer.byteLength(JSON.stringify(metadata)) <= 4000 ? metadata : undefined;
   const visible = (/** @type {any} */ m) => !m.thread_ts || m.thread_ts === m.ts;
   const strip = (/** @type {any} */ m, /** @type {any} */ args) =>
     args.include_all_metadata ? m : { ...m, metadata: undefined };
@@ -169,14 +172,15 @@ export function fakeSlack(messages) {
       postMessage: mock.fn(async (/** @type {any} */ args) => {
         // Never the same twice, as in Slack.
         const ts = tsOf(clock.now + ++posted);
-        store[args.channel].push({ type: 'message', user: BOT, bot_id: 'B1', ts, ...args });
+        const metadata = kept(args.metadata);
+        store[args.channel].push({ type: 'message', user: BOT, bot_id: 'B1', ts, ...args, metadata });
         return { ok: true, channel: args.channel, ts };
       }),
       // As Slack does it: metadata that is left out stays, blocks that are left out go.
       update: mock.fn(async (/** @type {any} */ { channel, ts, text, blocks, metadata }) => {
         const m = store[channel].find((x) => x.ts === ts);
         if (!m) throw new Error('message_not_found');
-        Object.assign(m, { text, blocks, ...(metadata && { metadata }) });
+        Object.assign(m, { text, blocks, ...(metadata && { metadata: kept(metadata) }) });
         return { ok: true, ts };
       }),
       getPermalink: mock.fn(async (/** @type {any} */ { message_ts }) => ({

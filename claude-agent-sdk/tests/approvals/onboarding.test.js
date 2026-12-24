@@ -526,6 +526,56 @@ describe('the card', () => {
     await assert.rejects(cardFor(slack, {}, conv({ cards_to: LEAD })), /didn’t open the direct message/);
   });
 
+  it('remembers everything with the longest welcome message, when every step fails', async () => {
+    const slack = workspace();
+    const text = Array.from(
+      { length: 34 },
+      (_, i) => `${i}. *<https://forms.example/${i * 7919}|Form ${i}>:* “Yes” • ok `,
+    );
+    const welcome = text.join('\n').slice(0, 3000);
+    const card = await cardFor(slack);
+    const saved = /** @type {any} */ (
+      await submitForm({
+        client: slack.client,
+        conventions: conv(),
+        userId: LEAD,
+        channelId: SALES,
+        ts: card.ts,
+        rev: 1,
+        typed: { name: 'Zeta', website: 'zeta.example', email: 'jo@zeta.example', key: 'zeta', designers: [], welcome },
+      })
+    );
+    assert.ok(saved.card, JSON.stringify(saved));
+    const problems = Array.from({ length: 5 }, (_, i) => `Step ${i} ${'went wrong because of this '.repeat(20)}`);
+    await saveCard({ client: slack.client, conventions: conv(), card: saved.card, patch: { problems } });
+    const r = await recordNow(slack, card);
+    assert.strictEqual(r.welcome, saved.card.record.welcome);
+    assert.strictEqual(r.problems.length, 5);
+  });
+
+  it('is never saved with more than Slack can keep', async () => {
+    const slack = workspace();
+    const card = await cardFor(slack);
+    const noise = Array.from({ length: 900 }, (_, i) =>
+      Math.sin(i + 1)
+        .toString(36)
+        .slice(3, 9),
+    ).join('');
+    await assert.rejects(
+      saveCard({ client: slack.client, conventions: conv(), card, patch: { welcome: noise } }),
+      /more on this card than Slack can keep/,
+    );
+    assert.strictEqual((await recordNow(slack, card)).rev, 1, 'what was there stays');
+  });
+
+  it('can still be read when it was made before the data was packed', async () => {
+    const slack = workspace();
+    const card = await cardFor(slack);
+    const { id, status } = card.record;
+    slack.store[SALES][0].metadata.event_payload = { id, status, data: JSON.stringify(card.record) };
+    assert.strictEqual((await recordNow(slack, card)).name, 'Zeta');
+  });
+
   it('can be put aside, by an approver only', async () => {
     const slack = workspace();
     const card = await cardFor(slack);
@@ -584,7 +634,7 @@ describe('the form', () => {
     assert.match(record.welcome, /a=Zeta%20Inc&amp;b=zeta\.example/, 'with the new name in the form’s link');
 
     assert.match((await save({ welcome: ' ' })).problems.welcome, /no text/);
-    assert.match((await save({ welcome: 'x'.repeat(4000) })).problems.welcome, /at most 3500/);
+    assert.match((await save({ welcome: 'x'.repeat(4000) })).problems.welcome, /4000 characters/);
   });
 
   it('changes the card it came from, and an older button then no longer works', async () => {
