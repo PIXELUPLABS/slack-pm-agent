@@ -200,15 +200,17 @@ describe('daily_updates and client_sends', () => {
     assert.match(problemsOf({ hour: 24 }), /daily_updates\.hour/);
     assert.match(problemsOf({}, { expires_hour: 24 }), /client_sends\.expires_hour/);
     assert.match(problemsOf({}, { approvers: ['Daksh'] }), /client_sends\.approvers/);
+    assert.match(problemsOf({}, { reminder: 'no' }), /client_sends\.reminder must be a boolean/);
     assert.match(problemsOf({ dry_run: false }), /belongs in silence_alerts/);
   });
 
-  it('ships live for every active client, with the silence alerts still in test and Fireflies off', () => {
+  it('ships live for every active client, silence alerts included, with no midnight reminders and Fireflies off', () => {
     const c = /** @type {any} */ (loadConventions());
     const active = Object.keys(c.silence_alerts.clients).filter((k) => c.silence_alerts.clients[k].active);
     assert.deepStrictEqual([...c.client_sends.live_clients].sort(), active.sort());
-    assert.deepStrictEqual([c.silence_alerts.dry_run, c.silence_alerts.alert_dry_run], [false, true]);
-    assert.deepStrictEqual([c.silence_alerts.test_clients, c.meeting_transcripts.enabled], [['pvx'], false]);
+    assert.deepStrictEqual([c.silence_alerts.dry_run, c.silence_alerts.alert_dry_run], [false, false]);
+    assert.deepStrictEqual([c.progress_updates.reminder, c.client_sends.reminder], [false, false]);
+    assert.strictEqual(c.meeting_transcripts.enabled, false);
   });
 });
 

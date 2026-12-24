@@ -80,6 +80,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @typedef {Object} ClientSendsConfig
  * @property {string[]} [live_clients] - Client keys whose approved drafts go to the client channel. Everyone else's stay in the test channel.
  * @property {string[]} [approvers] - Slack user IDs who can approve or change a daily update besides the lead designer. Recaps are the lead designer's alone, except in the test channel.
+ * @property {boolean} [reminder] - `false` turns that one reminder off. The draft still waits, and still expires.
  * @property {number} [reminder_hour] - One reminder in the draft's thread. 24 is midnight, at the end of that day.
  * @property {number} [expires_hour] - The next day, when an unapproved draft expires.
  */
@@ -90,6 +91,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
  * @property {string[]} [days]
  * @property {number} [hour] - When drafts are posted. After downtime they still go out until `reminder_hour`.
  * @property {number} [minute]
+ * @property {boolean} [reminder] - `false` turns that follow-up off.
  * @property {number} [reminder_hour] - When the designer is followed up with if the update has not gone out yet. 24 is midnight, at the end of that day.
  * @property {number} [lookback_days] - How far back to look for the last update the client got.
  */
@@ -644,6 +646,9 @@ function progressUpdateProblems(pu, sa, validDays) {
       problems.push(`progress_updates.${field} must be a whole number from 0 to ${max} when present`);
     }
   }
+  if (pu.reminder !== undefined && typeof pu.reminder !== 'boolean') {
+    problems.push('progress_updates.reminder must be a boolean when present');
+  }
   if ((pu.reminder_hour ?? 24) <= (pu.hour ?? 21)) {
     problems.push('progress_updates.reminder_hour must be after hour');
   }
@@ -724,6 +729,9 @@ function clientSendProblems(cs, sa) {
     (!Array.isArray(cs.approvers) || cs.approvers.some((/** @type {any} */ u) => !/^[UW][A-Z0-9]{8,}$/.test(u)))
   ) {
     problems.push('client_sends.approvers must be an array of Slack user IDs when present');
+  }
+  if (cs.reminder !== undefined && typeof cs.reminder !== 'boolean') {
+    problems.push('client_sends.reminder must be a boolean when present');
   }
   for (const [field, max] of /** @type {const} */ ([
     ['reminder_hour', 24],

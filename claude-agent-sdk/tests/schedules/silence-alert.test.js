@@ -445,10 +445,10 @@ describe('setup', () => {
     ]);
   });
 
-  it('the shipped config is valid, keeps these alerts in test, and lists the ten clients', () => {
+  it('the shipped config is valid, sends these alerts to the internal channels, and lists the ten clients', () => {
     const conventions = loadConventions({ path: './config/conventions.json', force: true });
     const settings = silenceSettings(conventions);
-    assert.strictEqual(silenceSettings(alertConventions(conventions)).dryRun, true);
+    assert.strictEqual(silenceSettings(alertConventions(conventions)).dryRun, false);
     assert.strictEqual(settings.testChannel, 'C0BH8R0NY1X');
     assert.deepStrictEqual(
       Object.values(settings.clients).map((c) => [c.name, c.client_channel, c.internal_channel, c.lead_designer]),

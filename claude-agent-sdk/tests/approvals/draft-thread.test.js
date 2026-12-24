@@ -476,6 +476,21 @@ describe('when something changes while a draft waits', () => {
     assert.match(reminders()[0].text, new RegExp(`^<@${DESIGNER}> this update is still waiting.*expires at 12 PM\\.$`));
   });
 
+  it('sends no midnight reminder when that is off, and the draft still expires at noon', async () => {
+    const conventions = /** @type {any} */ (conventionsWith());
+    conventions.client_sends = { ...conventions.client_sends, reminder: false };
+    const d = await setUp({ conventions });
+    const before = d.thread().length;
+    for (const when of ['2026-12-24 00:00', '2026-12-24 09:00', '2026-12-24 11:59']) {
+      d.at(when);
+      await sweepDrafts(await d.open());
+      assert.strictEqual(d.thread().length, before, when);
+    }
+    d.at('2026-12-24 12:03');
+    await sweepDrafts(await d.open());
+    assert.match(d.versions()[0].text, /Expired/);
+  });
+
   it('picks up after a restart: a reply it missed, then the approval', async () => {
     const d = await setUp({ answers: EDIT });
     await d.reply(DESIGNER, '2026-12-23 21:05', 'pricing page', false);

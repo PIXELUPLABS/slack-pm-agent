@@ -70,6 +70,7 @@ export function sendSettings(conventions) {
   return {
     liveClients: new Set(cfg.live_clients || []),
     approvers: cfg.approvers || [],
+    reminder: cfg.reminder !== false,
     reminderHour: cfg.reminder_hour ?? 24,
     expiresHour: cfg.expires_hour ?? 12,
   };

@@ -316,7 +316,7 @@
   "silence_alerts": {
     "enabled": true,
     "dry_run": false,
-    "alert_dry_run": true,
+    "alert_dry_run": false,
     "test_channel": "C0BH8R0NY1X",
     "test_tags": true,
     "test_clients": ["pvx"],
@@ -421,6 +421,7 @@
     "days": ["tuesday", "friday"],
     "hour": 21,
     "minute": 0,
+    "reminder": false,
     "reminder_hour": 24,
     "lookback_days": 28
   },
@@ -457,6 +458,7 @@
       "shadeform"
     ],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
+    "reminder": false,
     "reminder_hour": 24,
     "expires_hour": 12
   },
