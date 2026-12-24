@@ -411,7 +411,7 @@
         "client_channel": "C0CMP0XU942",
         "internal_channel": "C0CN4GLQVPV",
         "lead_designer": "U0760QB4EGZ",
-        "active": true,
+        "active": false,
         "email_domains": ["shadeform.ai"]
       },
       "abundant": {
@@ -453,19 +453,7 @@
     "check_minutes": 10
   },
   "client_sends": {
-    "live_clients": [
-      "greptile",
-      "replay",
-      "reo",
-      "autoresearch",
-      "ultra",
-      "cypen",
-      "pvx",
-      "final",
-      "fuse",
-      "shadeform",
-      "abundant"
-    ],
+    "live_clients": ["greptile", "replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "fuse", "abundant"],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder": false,
     "reminder_hour": 24,
