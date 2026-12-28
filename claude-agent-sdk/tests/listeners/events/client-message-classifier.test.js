@@ -27,20 +27,21 @@ describe('classifyClientMessage', () => {
 
     assert.strictEqual(category, 'FOLLOW_UP');
     const request = client.messages.create.mock.calls[0].arguments[0];
-    assert.strictEqual(request.model, 'claude-sonnet-5');
-    assert.strictEqual(request.max_tokens, 20);
+    assert.strictEqual(request.model, 'claude-sonnet-5-6');
     assert.match(request.messages[0].content, /Has attachments: yes/);
     assert.match(request.messages[0].content, /<client_message>/);
     assert.match(request.messages[0].content, /following up on the homepage changes/);
   });
 
-  it('sends no sampling setting, which Sonnet 5 rejects, and leaves the short answer to the category', async () => {
+  it('sends nothing Sonnet 5.6 rejects, and leaves it room to think before the one word', async () => {
     const client = makeAnthropicClient('QUESTION');
     await classifyClientMessage({ text: 'When is the next call?' }, { client });
 
     const request = client.messages.create.mock.calls[0].arguments[0];
     for (const setting of ['temperature', 'top_p', 'top_k']) assert.ok(!(setting in request), setting);
-    assert.deepStrictEqual(request.thinking, { type: 'disabled' });
+    assert.ok(!('thinking' in request));
+    assert.deepStrictEqual(request.output_config, { effort: 'low' });
+    assert.ok(request.max_tokens >= 1000);
   });
 
   it('normalizes surrounding whitespace and category casing', async () => {

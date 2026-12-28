@@ -6,25 +6,28 @@ export const LOGO_LINK = 'https://figma.com/design/logo';
 const PROOF = 'Fahad (PIXELUP), internal channel: said so';
 
 /**
- * The writer's answer: these lines as items of ours. What is done about the logo links to it.
- * @param {{ done?: string[], doing?: string[], next?: string[], need?: string[], lead?: string, reply?: string }} lines
+ * The writer's answer: what we are working on, and these lines as items. An `ask` is work with the client; one about
+ * the logo links to it.
+ * @param {{ now?: string, reply?: string, allWell?: boolean, done?: string[], next?: string[], need?: string[], ask?: string[] }} lines
  */
-export const written = ({ done = [], doing = [], next = [], need = [], lead = '', reply = '' }) => ({
+export const written = ({ now = '', reply = '', allWell = true, done = [], next = [], need = [], ask = [] }) => ({
   items: [
-    ...done.map((text) => ({
+    ...done.map((text) => ({ work: 'x', proof: PROOF, who: 'pixelup', state: 'done', text })),
+    ...ask.map((text) => ({
       work: 'x',
       proof: PROOF,
       who: 'pixelup',
-      state: 'done',
-      text,
+      state: 'in_review',
+      text: 'x: with you',
+      ask: text,
       links: /logo/i.test(text) ? [{ words: 'logo', url: LOGO_LINK }] : [],
     })),
-    ...doing.map((text) => ({ work: 'x', proof: PROOF, who: 'pixelup', state: 'in_progress', text })),
     ...next.map((text) => ({ work: 'x', proof: PROOF, who: 'pixelup', state: 'next', text })),
     ...need.map((text) => ({ work: 'x', proof: PROOF, who: 'client', state: 'next', text })),
   ],
-  lead,
-  lead_proof: lead && PROOF,
+  now,
+  now_proof: now && PROOF,
+  all_well: allWell,
   reply,
   reply_proof: reply && PROOF,
 });
@@ -38,7 +41,7 @@ export const isLastCheck = (options) => String(options.systemPrompt).includes('Y
  */
 export function draftModel(answers = {}) {
   const defaults = {
-    write: written({ done: ['Logo: the final version is ready.'], next: ['the homepage gets its new look'] }),
+    write: written({ now: "We're on the homepage at the moment", ask: ['your feedback on the logo'] }),
     review: { fixes: [] },
     edit: { action: 'none' },
     news: { text: '' },

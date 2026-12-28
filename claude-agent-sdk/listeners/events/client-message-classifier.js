@@ -1,4 +1,4 @@
-const MODEL = 'claude-sonnet-5';
+const MODEL = 'claude-sonnet-5-6';
 const MAX_MESSAGE_CHARS = 4000;
 
 const RESPONSE_REQUIRED_CATEGORIES = new Set(['REQUEST', 'QUESTION', 'FOLLOW_UP', 'ACTIONABLE_FEEDBACK']);
@@ -35,9 +35,9 @@ export async function classifyClientMessage(message, options = {}) {
   const client = options.client || (await defaultAnthropicClient());
   const response = await client.messages.create({
     model: MODEL,
-    max_tokens: 20,
-    // Sonnet 5 rejects `temperature`, and thinks unless told not to, which could use up the 20 tokens.
-    thinking: { type: 'disabled' },
+    // Sonnet 5.6 can't be told not to think, and what it thinks counts here too: one word needs far less than this.
+    max_tokens: 2000,
+    output_config: { effort: 'low' },
     system: SYSTEM_PROMPT,
     messages: [
       {

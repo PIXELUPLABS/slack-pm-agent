@@ -3,7 +3,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { parseModelJson } from '../schedules/dashboard-sync.js';
 
 /**
- * What a client update drafted by the bot may say and how it sounds, whichever feature drafts it: the short update
+ * What a client update drafted by the bot may say and how it sounds, whichever feature drafts it: the short note
  * of a weekday or a silence alert (`agent/daily-draft.js`) and the Tuesday/Friday update (`agent/update-draft.js`).
  *
  * A lead designer copies these drafts straight into a client channel, so the checks here are about what a
@@ -14,7 +14,7 @@ import { parseModelJson } from '../schedules/dashboard-sync.js';
  */
 
 /** Pinned per the hard rules in CLAUDE.md (model is set in code, never config). */
-const MODEL = 'claude-sonnet-5';
+const MODEL = 'claude-sonnet-5-6';
 
 /** The rules every drafting prompt carries, word for word. */
 export const NEVER_MENTION = [
@@ -34,8 +34,9 @@ export const NEUTRAL_TONE = [
 ];
 
 /**
- * How every client update sounds: the daily ones, Tuesday's and Friday's, and the silence drafts. After reading one,
- * the client should feel that the team is working, the project is moving, and they know what comes next.
+ * How the Tuesday and Friday updates sound. After reading one, the client should feel that the team is working, the
+ * project is moving, and they know what comes next. The short notes in between have their own, lighter tone
+ * (`agent/daily-draft.js`).
  */
 export const PROGRESS_STORY = [
   'Tell it as progress:',

@@ -16,7 +16,7 @@ const MAX_NOTES_CHARS = 9000;
 
 // Pinned per the hard rules in CLAUDE.md (model is set in code). A simple
 // summarize could route to Haiku later; sonnet stays the safe default.
-const MODEL = 'claude-sonnet-5';
+const MODEL = 'claude-sonnet-5-6';
 
 /**
  * @param {string} voice
@@ -87,6 +87,7 @@ export async function summarizeMeeting(meeting, options = {}) {
       model: MODEL,
       systemPrompt: buildSystemPrompt(voice),
       maxTurns: 1,
+      effort: 'medium',
       allowedTools: [],
       permissionMode: 'default',
     },
@@ -125,6 +126,7 @@ export async function summarizeStandup(meeting, options = {}) {
       model: MODEL,
       systemPrompt: buildStandupSystemPrompt(conventions.agency.voice),
       maxTurns: 1,
+      effort: 'medium',
       tools: [],
       allowedTools: [],
       permissionMode: 'default',

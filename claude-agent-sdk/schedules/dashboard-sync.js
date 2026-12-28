@@ -35,7 +35,7 @@ import { shouldRun, zonedParts } from './client-updates.js';
 
 const TICK_MS = 60 * 1000;
 /** Pinned per the hard rules in CLAUDE.md (model is set in code, never config). */
-const MODEL = 'claude-sonnet-5';
+const MODEL = 'claude-sonnet-5-6';
 /** At most this many changes on one card, so approving it stays a real review. */
 export const MAX_CHANGES = 8;
 
@@ -288,6 +288,7 @@ export async function proposeChanges({ view, activity, roster, conventions, chan
       model: MODEL,
       systemPrompt: buildSystemPrompt(conventions.agency.voice),
       maxTurns: 1,
+      effort: 'medium',
       // tools: [] removes the built-in tools, so the single turn can only be text.
       tools: [],
       allowedTools: [],

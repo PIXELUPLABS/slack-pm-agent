@@ -27,7 +27,7 @@ MCP auth is OAuth (PKCE + dynamic client registration): the `auth:*` scripts wal
 | `FIREFLIES_MCP_URL` | Optional override (default `https://api.fireflies.ai/mcp`) |
 | `TLDV_API_KEY` | Optional; matches call recaps to clients by who was invited, and enables `read_link` on tl;dv meeting links (tl;dv → Settings → API keys, Pro/Business plan) |
 | `TLDV_API_URL` | Optional override (default `https://pasta.tldv.io/v1alpha1`) |
-| `DOCUMENT_MODEL` | Optional override for PDF reading (default `claude-sonnet-5`, the agent's pinned model) |
+| `DOCUMENT_MODEL` | Optional override for PDF reading (default `claude-sonnet-5-6`, the agent's pinned model) |
 | `MCP_OAUTH_CALLBACK_PORT` | Localhost callback port for `npm run auth:*` (default 8976) |
 | `DASHBOARD_BOT_KEY` | The client dashboard's bot key (its Worker's `BOT_API_KEY`). Without it the daily dashboard sync does not start |
 | `DASHBOARD_URL` | Optional override (default `https://client-dashboard.design-eb6.workers.dev`); https only, or `http://localhost` for local testing |
@@ -103,7 +103,7 @@ npm test             # Run all tests
 | `integrations/` | Client dashboard bot endpoint (`dashboard.js`), MCP server config (`mcp-servers.js`), OAuth provider/token store (`mcp-auth.js`), executor's MCP write client (`clickup-mcp.js`), document text extraction (`document-reader.js`), tl;dv read client (`tldv.js`), Contra: read-only client (`contra.js`), making sense of its answers (`contra-payments.js`), sign-in (`contra-signin.js`) and its two web pages (`signin-server.js`) |
 | `scripts/` | `authorize-mcp.js` — one-time interactive OAuth flow (also prints the server's real tool names) |
 | `listeners/` | Bolt listeners: `events/`, `actions/`, `shortcuts/`, `views/` (`events/tldv-sales-thread.js` copies tl;dv call notes into the matching #sales booking thread) |
-| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); hourly silence alert with a drafted client update (`silence-alert.js`, drafting in `agent/silence-draft.js`); main client update drafted every Tuesday and Friday (`progress-updates.js`, drafting in `agent/update-draft.js`); call recaps from tl;dv notes (`call-recaps.js`, client matching in `call-matching.js`, reading in `call-notes.js`, writing in `agent/call-recap.js`); short client update on Mon/Wed/Thu (`daily-updates.js`, writing in `agent/daily-draft.js`); what those share: reading and posting (`draft-pipeline.js`), start times (`due-runs.js`), who owns what and which dates are safe (`agent/work-items.js`, `agent/draft-dates.js`), wording (`agent/draft-rules.js`); watching Contra for new payment links and payments (`contra-watch.js`); older ClickUp-based Tue/Fri drafts (`client-updates.js`, off); reading what was said in a channel (`channel-activity.js`) |
+| `schedules/` | Daily client dashboard sync (`dashboard-sync.js`); hourly silence alert with a drafted client update (`silence-alert.js`, drafting in `agent/daily-draft.js`); main client update drafted every Tuesday and Friday (`progress-updates.js`, drafting in `agent/update-draft.js`); call recaps from tl;dv notes (`call-recaps.js`, client matching in `call-matching.js`, reading in `call-notes.js`, writing in `agent/call-recap.js`); short client update on Mon/Wed/Thu (`daily-updates.js`, writing in `agent/daily-draft.js`); what those share: reading and posting (`draft-pipeline.js`), start times (`due-runs.js`), who owns what and which dates are safe (`agent/work-items.js`, `agent/draft-dates.js`), wording (`agent/draft-rules.js`); watching Contra for new payment links and payments (`contra-watch.js`); older ClickUp-based Tue/Fri drafts (`client-updates.js`, off); reading what was said in a channel (`channel-activity.js`) |
 | `thread-context/` | `SessionStore` for Claude session IDs |
 
 ### Agent Layer
@@ -111,7 +111,7 @@ npm test             # Run all tests
 The agent is defined in `agent/pixelup.js`:
 
 - `runPixelupAgent(text, sessionId, deps)` wraps `query()` from the SDK
-- Model pinned to `claude-sonnet-5`; `maxTurns` capped to bound token spend
+- Model pinned to `claude-sonnet-5-6`; `maxTurns` capped to bound token spend
 - System prompt + conventions summary are built once at module load so the prompt stays stable for Anthropic prompt caching
 - Local tools are factories in `agent/tools/` wrapped in an in-process MCP server (`pixelup-tools`) via `createSdkMcpServer()`
 - ClickUp and Fireflies attach as external HTTP MCP servers when their tokens are set; the agent may only call the **read-only tools named in the allowlist** (no wildcards) — every write/delete tool those servers expose is denied

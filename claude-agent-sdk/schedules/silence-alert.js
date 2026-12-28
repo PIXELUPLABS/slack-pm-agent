@@ -1,6 +1,5 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { writeDaily } from '../agent/daily-draft.js';
-import { updateTitle } from '../agent/draft-dates.js';
 import { askForWork, inputNeeded } from '../agent/draft-rules.js';
 import { fetchChannelHistory, fetchThreadReplies } from '../agent/tools/slack-read.js';
 import { findProgressUpdates } from '../agent/update-draft.js';
@@ -444,7 +443,6 @@ export async function runSilenceCheck({
               lastUpdates: await Promise.all(before.map((u) => people.named(u.text))),
               waitingOn: waitingOn ? await people.named(waitingOn.text || '(a file, with no text)') : '',
             },
-            title: updateTitle(cfg.name, today.dateKey),
             nextUpdate: nextUpdateDay(nowMs, conventions),
             voice: conventions.agency.voice,
             otherNames,

@@ -23,7 +23,7 @@ import { inflateRawSync } from 'node:zlib';
  * in .claude/CLAUDE.md) so the project runs on one model unless overridden.
  * Extraction quality matters here — a misread deliverable becomes a wrong task.
  */
-const PDF_MODEL = process.env.DOCUMENT_MODEL || 'claude-sonnet-5';
+const PDF_MODEL = process.env.DOCUMENT_MODEL || 'claude-sonnet-5-6';
 
 /** Anthropic's PDF request ceiling is 32 MB; stay clear of it. */
 const MAX_PDF_BYTES = 28 * 1024 * 1024;
@@ -200,6 +200,7 @@ export async function extractPdfText(buf, options = {}) {
   const message = await client.messages.create({
     model: PDF_MODEL,
     max_tokens: 16000,
+    output_config: { effort: 'medium' },
     messages: [
       {
         role: 'user',

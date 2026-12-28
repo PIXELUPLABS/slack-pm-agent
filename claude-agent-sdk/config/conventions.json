@@ -419,7 +419,8 @@
         "client_channel": "C0CPM6DTLQN",
         "internal_channel": "C0CQVF6CWU9",
         "lead_designer": "U0AFB7QV8S0",
-        "active": true
+        "active": true,
+        "email_domains": ["abundant.ai"]
       },
       "chatbase": {
         "name": "Chatbase",
@@ -428,6 +429,14 @@
         "lead_designer": "U0AFB7QV8S0",
         "active": true,
         "email_domains": ["chatbase.co"]
+      },
+      "runware": {
+        "name": "Runware",
+        "client_channel": "C0CKW973PME",
+        "internal_channel": "C0CK3F2DW4C",
+        "lead_designer": "U09EDJSU2F4",
+        "active": true,
+        "email_domains": ["runware.ai"]
       }
     }
   },
@@ -461,7 +470,18 @@
     "check_minutes": 10
   },
   "client_sends": {
-    "live_clients": ["replay", "reo", "autoresearch", "ultra", "cypen", "pvx", "final", "abundant", "chatbase"],
+    "live_clients": [
+      "replay",
+      "reo",
+      "autoresearch",
+      "ultra",
+      "cypen",
+      "pvx",
+      "final",
+      "abundant",
+      "chatbase",
+      "runware"
+    ],
     "approvers": ["U0760QB4EGZ", "U09RKSU0QSX"],
     "reminder": false,
     "reminder_hour": 24,

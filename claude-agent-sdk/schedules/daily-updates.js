@@ -1,6 +1,5 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { writeDaily } from '../agent/daily-draft.js';
-import { updateTitle } from '../agent/draft-dates.js';
 import { askForWork } from '../agent/draft-rules.js';
 import { findProgressUpdates } from '../agent/update-draft.js';
 import { escapeMrkdwn } from '../approvals/card-builder.js';
@@ -197,7 +196,6 @@ export async function runDailyUpdates({
               since,
               lastUpdates: await Promise.all(before.map((u) => people.named(u.text))),
             },
-            title: updateTitle(cfg.name, day.dateKey),
             nextUpdate: nextUpdateDay(nowMs, conventions),
             voice: conventions.agency.voice,
             otherNames,

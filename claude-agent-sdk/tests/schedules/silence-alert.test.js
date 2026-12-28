@@ -37,17 +37,17 @@ import {
 } from '../fixtures/fake-slack.js';
 
 const quiet = { info() {}, error() {} };
-/** @param {string} lead - What moved. @param {(prompt: string) => void} [during] - Runs while the draft is being written. */
-const modelSays = (lead, during = () => {}) =>
+/** @param {string} working - What we are working on. @param {(prompt: string) => void} [during] - Runs while the draft is being written. */
+const modelSays = (working, during = () => {}) =>
   draftModel({
     write: (/** @type {string} */ prompt) => {
       during(prompt);
-      return written({ lead, next: ['we share it on Friday'] });
+      return written({ now: working });
     },
   });
 const HELLO = said(CONTACT, '2026-12-01 12:00', 'Hello!');
-const LOGO = 'The logo moved from sketches to a first version';
-const DRAFT = `*Acme update | Tue, Dec 22*\n\n${LOGO}.\n\n*Next:* we share it on [confirm date]`;
+const LOGO = "We've been working on the logo";
+const DRAFT = `Hey team, quick update from our side, things are coming together well. ${LOGO}.\n\nWe'll be back with a comprehensive update on everything on Friday.`;
 /** Something to write from. */
 const NOTE = said(DESIGNER, '2026-12-21 14:00', 'First version of the logo is drawn');
 
@@ -259,13 +259,22 @@ describe('what is posted', () => {
     assert.strictEqual(alert.channel, INTERNAL);
     assert.strictEqual(
       alert.text,
-      `<@${DESIGNER}> we haven't written in <#${CLIENT_CHANNEL}> for 25 hours. Draft update below. It needs your input first: fill in [confirm date]. [confirm date] is a date I only found in our internal channels. Then send it to the client.`,
+      `<@${DESIGNER}> we haven't written in <#${CLIENT_CHANNEL}> for 25 hours. Draft update below. Edit it if needed, then send it to the client.`,
     );
     assert.strictEqual(draft.channel, INTERNAL);
     assert.strictEqual(draft.text, DRAFT, 'the draft stands alone, ready to copy');
     assert.strictEqual(draft.blocks, undefined);
     assert.match(JSON.stringify(alert.blocks), /"draft_edit"/, 'the alert has the Edit button');
     assert.strictEqual(alert.metadata.event_type, EVENT_TYPE);
+  });
+
+  it('says what to fill in when the answer to the client has a gap', async () => {
+    const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
+    const write = written({ now: LOGO, reply: "We're on the export and will share it by [add date]" });
+    await checkAt(slack, '2026-12-22 13:00', { query: draftModel({ write }) });
+    const [alert, draft] = posts(slack);
+    assert.match(alert.text, /Draft update below\. It needs your input first: fill in \[add date\]\./);
+    assert.match(draft.text, /^Hey team, quick update from our side\. We're on the export/);
   });
 
   it('dry run: only the test channel, with names as plain text', async () => {
@@ -339,7 +348,7 @@ describe('what is posted', () => {
     const slack = fakeSlack({ [CLIENT_CHANNEL]: history, [INTERNAL]: [NOTE] });
     let asked = 0;
     const query = draftModel({
-      write: written({ lead: LOGO, next: ['we share it on Friday'] }),
+      write: written({ now: LOGO }),
       updates: () => {
         asked++;
         throw new Error('overloaded');
@@ -507,6 +516,7 @@ describe('setup', () => {
         ['Shadeform', 'C0CMP0XU942', 'C0CN4GLQVPV', 'U0760QB4EGZ'],
         ['Abundant', 'C0CPM6DTLQN', 'C0CQVF6CWU9', 'U0AFB7QV8S0'],
         ['Chatbase', 'C0CTRRHHFUG', 'C0D0JABQ1DW', 'U0AFB7QV8S0'],
+        ['Runware', 'C0CKW973PME', 'C0CK3F2DW4C', 'U09EDJSU2F4'],
       ],
     );
     // On pause (Arjun, 2026-12-24). Greptile's subscription is a passive one.

@@ -429,7 +429,8 @@ export async function runPixelupAgent(text, sessionId = undefined, deps = undefi
   const options = {
     // Pinned per the hard rules in CLAUDE.md; simple parsing tasks may route
     // to Haiku later.
-    model: 'claude-sonnet-5',
+    model: 'claude-sonnet-5-6',
+    effort: 'medium',
     systemPrompt: systemPromptFor(conventions),
     mcpServers,
     allowedTools,

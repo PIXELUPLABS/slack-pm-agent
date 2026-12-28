@@ -1,7 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { writeDailyFromLine } from '../agent/daily-draft.js';
-import { updateTitle } from '../agent/draft-dates.js';
 import { exactText, readReply, reviseForNews, warningsFor } from '../agent/draft-edit.js';
 import { dateNote } from '../agent/draft-rules.js';
 import { loadConventions } from '../config/index.js';
@@ -615,7 +614,6 @@ async function answerReplies(d, draft) {
         clientName,
         line: rest.map((m) => m.text).join('\n'),
         today: zonedParts(new Date(d.now()), d.settings.timezone).dateKey,
-        title: updateTitle(clientName, draft.root.fields.date),
         nextUpdate: nextUpdateDay(d.now(), d.conventions),
         voice: d.conventions.agency.voice,
         otherNames,

@@ -100,7 +100,7 @@ You pay full price mainly for **tool results** and **Claude's own output**.
 
 | Lever              | Where                                | Notes |
 |--------------------|--------------------------------------|-------|
-| Model choice       | `model:` in `agent/pixelup.js`       | Haiku ≈ 1/3 the price of Sonnet. Currently on Haiku for testing; production target is `claude-sonnet-5`. |
+| Model choice       | `model:` in `agent/pixelup.js`       | Haiku ≈ 1/3 the price of Sonnet. Currently on Haiku for testing; production target is `claude-sonnet-5-6`. |
 | Prompt caching     | Keep `SYSTEM_PROMPT` byte-stable     | It's built once at startup precisely so it caches. NEVER inject anything per-request (usernames, dates) into it — that breaks the cache and ~10x's prompt cost. |
 | Allowlist size     | `CLICKUP_READ_TOOLS` etc. in pixelup.js | Every allowlisted tool's schema rides on every request. Trim unused tools. |
 | Tool output size   | MCP servers + `slack-read.js`        | A huge task dump = huge input tokens next turn. Slack reads are capped (30 msgs, 20k chars for files). Watch MCP result sizes during testing. |

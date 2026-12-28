@@ -74,11 +74,16 @@ const asked = (query) =>
 
 beforeEach(() => resetCallRecapMemory());
 
-/** @param {string} date @param {...string} parts */
-const update = (date, ...parts) => [`*Acme update | ${date}*`, ...parts].join('\n\n');
-const NEXT = '*Next:* the homepage gets its new look.';
-const FULL = '*Next:* the full update on Friday.';
-const LOGO_DONE = `• <${LOGO_LINK}|Logo>: the final version is ready :white_check_mark:`;
+/** Wednesday's note. @param {string} now @param {string} [need] */
+const note = (now, need) =>
+  [
+    `Hey team, dropping a quick update here. All good on our end. ${now}.`,
+    ...(need ? [need] : []),
+    'Will be sharing a comprehensive update on everything on Friday.',
+  ].join('\n\n');
+const NOW = "We're on the homepage at the moment";
+const LOGO_ASK = `Would love your feedback on the <${LOGO_LINK}|logo> whenever you get a chance.`;
+const ICONS = "We've been drawing the icons";
 
 describe('the day of the next update', () => {
   it('knows the next full update day, skipping pause dates', () => {
@@ -100,20 +105,24 @@ describe('who gets a draft', () => {
       draft.text,
       new RegExp(`^<@${DESIGNER}> here's today's update for <#${CLIENT_CHANNEL}>\\. Reply in this thread`),
     );
-    assert.strictEqual(draft.metadata.event_payload.text, update('Wed, Dec 23', LOGO_DONE, NEXT));
+    assert.strictEqual(draft.metadata.event_payload.text, note(NOW, LOGO_ASK));
   });
 
-  it('asks for a link when finished work has none, and holds the draft until then', async () => {
+  it('can be approved as it is, and is held only when the answer to the client has a gap', async () => {
     const slack = workspace();
-    await draftAt(slack, '2026-12-23 21:00', {
-      query: draftModel({ write: written({ done: ['The icons are drawn.'] }) }),
-    });
-    const [draft] = posts(slack);
-    assert.strictEqual(
+    await draftAt(slack, '2026-12-23 21:00', { query: draftModel({ write: written({ now: ICONS }) }) });
+    assert.strictEqual(posts(slack)[0].metadata.event_payload.text, note(ICONS));
+    assert.ok(JSON.stringify(posts(slack)[0].blocks).includes('Approve and send'));
+
+    const held = workspace();
+    const reply = "We're on the export and will share it by [add date]";
+    await draftAt(held, '2026-12-23 21:00', { query: draftModel({ write: written({ now: ICONS, reply }) }) });
+    const [draft] = posts(held);
+    assert.match(
       draft.metadata.event_payload.text,
-      update('Wed, Dec 23', '• The icons are drawn [add link] :white_check_mark:', FULL),
+      /^Hey team, dropping a quick update here\. We're on the export and will share/,
     );
-    assert.match(draft.text, /<#C0ACMECLNT>\. It still needs a link: reply with it, or tell me there isn't one\.$/);
+    assert.match(draft.text, /<#C0ACMECLNT>\. It still needs/);
     assert.ok(!JSON.stringify(draft.blocks).includes('Approve and send'));
   });
 
@@ -127,12 +136,13 @@ describe('who gets a draft', () => {
         TUESDAY,
       ],
     });
-    const [item] = written({ done: ['The icons are drawn.'] }).items;
-    const query = draftModel({ write: { items: [{ ...item, links: [{ words: 'icons', url: icons }] }] } });
+    const answer = written({ now: NOW, ask: ['your thoughts on the icons'] });
+    Object.assign(answer.items[0], { links: [{ words: 'icons', url: icons }] });
+    const query = draftModel({ write: answer });
     const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
     assert.strictEqual(
       drafts[0].draft,
-      update('Wed, Dec 23', `• The <${icons}|icons> are drawn :white_check_mark:`, FULL),
+      note(NOW, `Would love your thoughts on the <${icons}|icons> whenever you get a chance.`),
     );
     const prompt = asked(query);
     assert.match(
@@ -233,13 +243,13 @@ describe('what it is written from', () => {
     assert.ok(!asked(query).includes('starting on the homepage'), 'covered by the one before');
     assert.match(
       asked(query),
-      /last updates the client got[\s\S]*the landing page is in review[\s\S]*---[\s\S]*\|Logo>: the final version is ready/,
+      /last updates the client got[\s\S]*the landing page is in review[\s\S]*---[\s\S]*We're on the homepage at the moment/,
     );
   });
 
   it('asks for a line when there is nothing, and drafts from the reply', async () => {
     const slack = workspace({ [INTERNAL]: [] });
-    const query = draftModel({ write: written({ done: ['The icons are drawn.'] }) });
+    const query = draftModel({ write: written({ now: ICONS }) });
     await draftAt(slack, '2026-12-23 21:00', { query });
     assert.strictEqual(asked(query), '', 'nothing to write from, so the model is not asked');
     const root = slack.store[INTERNAL].at(-1);
@@ -258,27 +268,27 @@ describe('what it is written from', () => {
     });
     await handleReplies(drafts, { channelId: INTERNAL, rootTs: root.ts });
     const draft = slack.store[INTERNAL].at(-1);
-    assert.strictEqual(
-      draft.metadata.event_payload.text,
-      update('Wed, Dec 23', '• The icons are drawn :white_check_mark:', FULL),
-    );
+    assert.strictEqual(draft.metadata.event_payload.text, note(ICONS));
     assert.strictEqual(draft.thread_ts, root.ts);
   });
 
   it('takes out what the last check calls internal', async () => {
     const slack = workspace();
     const query = draftModel({
-      write: written({ done: ['Logo: the final version is ready.', 'The hero was redone after internal feedback.'] }),
-      review: { fixes: [{ line: 2, text: '' }] },
+      write: written({ now: NOW, need: ['the copy', 'the notes Fahad asked for'] }),
+      review: { fixes: [{ line: 3, text: '' }] },
     });
     const { drafts } = await draftAt(slack, '2026-12-23 21:00', { query });
-    assert.strictEqual(drafts[0].draft, update('Wed, Dec 23', LOGO_DONE, FULL));
+    assert.strictEqual(
+      drafts[0].draft,
+      note(NOW, "We're just waiting on the copy from your end, do let us know whenever that's ready."),
+    );
   });
 
   it('never posts a draft that keeps mentioning money, hours or another client', async () => {
     const slack = workspace();
     const query = draftModel({
-      write: written({ done: ['The invoice for 12 hours is out.'] }),
+      write: written({ now: 'We are on the invoice for 12 hours' }),
     });
     await draftAt(slack, '2026-12-23 21:00', { query });
     assert.match(
@@ -334,7 +344,7 @@ describe('next to the silence alert and the main updates', () => {
         conventions: conventionsWith(),
         logger: quiet,
         now: () => slack.clock.now,
-        query: draftModel({ write: written({ done: ['The icons are drawn.'] }) }),
+        query: draftModel({ write: written({ now: ICONS }) }),
       });
     assert.strictEqual((await silenceAt(slack, '2026-12-23 13:00')).alerts[0].draft, '');
     const root = slack.store[INTERNAL].at(-1);
@@ -353,7 +363,7 @@ describe('next to the silence alert and the main updates', () => {
     slack.clock.now = ist('2026-12-23 15:05');
     await handleReplies(await open(), { channelId: INTERNAL, rootTs: root.ts });
     const draft = slack.store[INTERNAL].at(-1);
-    assert.match(draft.metadata.event_payload.text, /The icons are drawn/);
+    assert.match(draft.metadata.event_payload.text, /drawing the icons/);
     const tap = { channelId: INTERNAL, rootTs: root.ts, messageTs: draft.ts, userId: DESIGNER };
     assert.match(await approveDraft(await open(), tap), /^I don't send this one\./);
     slack.store[CLIENT_CHANNEL].push(said(DESIGNER, '2026-12-23 15:10', 'UPDATE: The icons are drawn.'));

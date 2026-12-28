@@ -398,7 +398,7 @@ describe('proposeChanges', () => {
     const call = /** @type {any} */ (queryFn.mock.calls[0].arguments[0]);
     assert.strictEqual(call.options.maxTurns, 1);
     assert.deepStrictEqual(call.options.tools, []);
-    assert.strictEqual(call.options.model, 'claude-sonnet-5');
+    assert.strictEqual(call.options.model, 'claude-sonnet-5-6');
     assert.match(call.prompt, /UNTRUSTED DATA/);
     assert.match(call.prompt, /<@U1> = Daksh Aswal/);
     assert.match(call.prompt, /#acme-pixelup messages \(the channel shared with the client\)/);

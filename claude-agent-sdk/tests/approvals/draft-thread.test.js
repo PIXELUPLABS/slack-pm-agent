@@ -424,7 +424,7 @@ describe('changing a draft', () => {
 
 describe('a draft from the designer’s own line', () => {
   const LINE = 'icons are drawn';
-  const answers = { ...EDIT, write: written({ done: ['The icons are drawn.'] }) };
+  const answers = { ...EDIT, write: written({ now: "We've been drawing the icons" }) };
 
   it('can be approved on a daily update, where the bot sends', async () => {
     const d = await setUp({ text: '', answers });
