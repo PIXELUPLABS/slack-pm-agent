@@ -24,7 +24,7 @@ export function isProcessableMessage(event) {
  * @param {import('@slack/types').MessageEvent} event
  * @returns {event is import('@slack/types').GenericMessageEvent} Typed as a plain message: it has the same fields.
  */
-const isThreadBroadcast = (event) => /** @type {any} */ (event).subtype === 'thread_broadcast';
+export const isThreadBroadcast = (event) => /** @type {any} */ (event).subtype === 'thread_broadcast';
 
 /**
  * Reporting keywords the team uses to file issues about the bot itself:

@@ -17,7 +17,7 @@ import { isPlaceholderId, resetResolverCache } from './resolver.js';
 /**
  * @typedef {Object} UserConfig
  * @property {string} name
- * @property {number} clickup_user_id
+ * @property {number} [clickup_user_id] - Missing for someone who has no ClickUp account.
  * @property {'lead' | 'member'} role
  */
 
@@ -200,7 +200,9 @@ export function validateConventions(data) {
     for (const [slackId, user] of Object.entries(data.users)) {
       const u = /** @type {any} */ (user);
       if (typeof u?.name !== 'string') problems.push(`users.${slackId}.name must be a string`);
-      if (typeof u?.clickup_user_id !== 'number') problems.push(`users.${slackId}.clickup_user_id must be a number`);
+      if (u?.clickup_user_id !== undefined && typeof u.clickup_user_id !== 'number') {
+        problems.push(`users.${slackId}.clickup_user_id must be a number when present`);
+      }
       if (u?.role !== 'lead' && u?.role !== 'member') problems.push(`users.${slackId}.role must be "lead" or "member"`);
     }
   }
@@ -1043,7 +1045,7 @@ export function conventionsSummary(conventions) {
     .map(([key, c]) => `${key} (${c.display_name})`)
     .join(', ');
   const team = Object.entries(conventions.users)
-    .map(([slackId, u]) => `${u.name} (${u.role}, Slack ${slackId}, ClickUp ${u.clickup_user_id})`)
+    .map(([slackId, u]) => `${u.name} (${u.role}, Slack ${slackId}, ClickUp ${u.clickup_user_id ?? 'none'})`)
     .join('; ');
   const lines = [
     `Clients (use these keys): ${clients}`,

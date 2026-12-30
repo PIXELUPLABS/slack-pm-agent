@@ -1,8 +1,9 @@
 import { loadConventions } from '../../config/index.js';
 import { isPlaceholderId, resolveChannelContext } from '../../config/resolver.js';
+import { createPeople, whoAmI } from '../../schedules/draft-pipeline.js';
 import { pendingClientMessages } from '../../thread-context/index.js';
 import { categoryRequiresResponse, classifyClientMessage } from './client-message-classifier.js';
-import { isProcessableMessage } from './message.js';
+import { isProcessableMessage, isThreadBroadcast } from './message.js';
 
 /**
  * Watches CLIENT-EXTERNAL channels (`{key}-pixelup`) for unanswered client
@@ -17,11 +18,12 @@ import { isProcessableMessage } from './message.js';
  * anywhere itself, so watching a channel still cannot make the bot speak in a
  * client channel.
  *
- * "Team member" is decided by `conventions.users` (the same roster every
- * other permission check uses) — anyone else posting in the channel is
- * treated as the client (or a client-side guest), and any team-member message
- * anywhere in the channel — top-level or in a thread — clears the pending
- * entry.
+ * "Team member" is anyone from our own Slack workspace, asked of Slack
+ * (`createPeople`), not only the people in `conventions.users`: that roster
+ * says who may approve, and designers are often in Slack before they are in
+ * it. Clients join through Slack Connect. Any team-member message anywhere in
+ * the channel — top-level, in a thread, or in a thread and also sent to the
+ * channel — clears the pending entry.
  *
  * A team member can also acknowledge without replying: reacting with one of
  * `ack_emoji` on the tracked client message (`handleClientResponseAck`,
@@ -77,6 +79,18 @@ function snippet(text) {
 }
 
 /**
+ * Whether PIXELUP wrote this message or added this reaction. The roster is checked first, so a reply from
+ * someone on it counts even when Slack can't be asked.
+ * @param {{ client: import('@slack/web-api').WebClient, conventions: import('../../config/index.js').Conventions, event: any }} args
+ * @returns {Promise<boolean>}
+ */
+async function isFromTeam({ client, conventions, event }) {
+  if (conventions.users[event.user]) return true;
+  const people = createPeople({ client, conventions, ...(await whoAmI(client)) });
+  return (await people.sideOf(event)) === 'team';
+}
+
+/**
  * @param {import('@slack/bolt').AllMiddlewareArgs & import('@slack/bolt').SlackEventMiddlewareArgs<'message'> & { classifyMessage?: typeof classifyClientMessage }} args
  * @returns {Promise<void>}
  */
@@ -87,14 +101,14 @@ export async function handleClientResponseWatchdog({ client, event, logger, clas
     if (!watchdog || watchdog.enabled === false) return;
 
     const e = /** @type {any} */ (event);
-    if (!isProcessableMessage(e)) return;
+    if (!isProcessableMessage(e) && !isThreadBroadcast(e)) return;
     if (e.bot_id) return; // Only a real person moves the clock, in either direction.
     if (!e.channel || !e.user) return;
 
     const ctx = await resolveChannelContext({ client, conventions, channelId: e.channel });
     if (ctx.kind !== 'client-external' || !ctx.clientKey) return;
 
-    if (conventions.users[e.user]) {
+    if (await isFromTeam({ client, conventions, event: e })) {
       latestTeamReplyTs.set(e.channel, e.ts);
       const pending = pendingClientMessages.get(e.channel);
       if (pending) {
@@ -163,15 +177,15 @@ export async function handleClientResponseAck({ client, event, logger }) {
     const e = /** @type {any} */ (event);
     if (e.item?.type !== 'message' || !e.item.channel || !e.item.ts || !e.user || !e.reaction) return;
 
-    // Only a configured team member's reaction counts as an acknowledgement —
-    // the client reacting to their own message doesn't mean anything.
-    if (!conventions.users[e.user]) return;
-
     const ackEmoji = new Set(watchdog.ack_emoji || DEFAULT_ACK_EMOJI);
     if (!ackEmoji.has(e.reaction)) return;
 
     const ctx = await resolveChannelContext({ client, conventions, channelId: e.item.channel });
     if (ctx.kind !== 'client-external' || !ctx.clientKey) return;
+
+    // Only a team member's reaction counts as an acknowledgement — the client
+    // reacting to their own message doesn't mean anything.
+    if (!(await isFromTeam({ client, conventions, event: e }))) return;
 
     // Remember an acknowledgement even if the model call for that client
     // message is still in flight and no pending entry exists yet.

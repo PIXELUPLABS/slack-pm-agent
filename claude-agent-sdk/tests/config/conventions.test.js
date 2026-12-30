@@ -60,6 +60,17 @@ describe('validateConventions', () => {
     assert.throws(() => validateConventions(data), /role must be/);
   });
 
+  it('accepts a teammate without a ClickUp account, but not a malformed ClickUp ID', () => {
+    const data = validData();
+    data.users.U0NOCLICKUP = { name: 'Nia New', role: 'member' };
+    assert.deepStrictEqual(validateConventions(data), data);
+    assert.strictEqual(getClickUpUserId(data, 'U0NOCLICKUP'), null);
+    assert.match(conventionsSummary(data), /Nia New \(member, Slack U0NOCLICKUP, ClickUp none\)/);
+
+    data.users.U0NOCLICKUP.clickup_user_id = '7';
+    assert.throws(() => validateConventions(data), /clickup_user_id must be a number/);
+  });
+
   it('rejects a client with missing fields', () => {
     const data = validData();
     delete data.clients.acme.list_id;

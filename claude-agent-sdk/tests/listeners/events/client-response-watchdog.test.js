@@ -32,9 +32,24 @@ const NO_INTERNAL_EXTERNAL_CHANNEL = 'C0EXTERNAL9'; // no-internal, no internal_
 const LEAD_ID = 'U0000000LEAD';
 const MEMBER_ID = 'U000000MEMBR';
 const CLIENT_USER_ID = 'U0SOMECLIENT';
+const NEW_DESIGNER_ID = 'U0NEWDESIGNR'; // in our Slack workspace, not in conventions.users
+const TEAM = 'T0PIXELUP1';
+
+/** @type {Record<string, any>} */
+const SLACK_USERS = {
+  [CLIENT_USER_ID]: { id: CLIENT_USER_ID, team_id: 'T0CLIENT01', is_stranger: true, is_bot: false },
+  [NEW_DESIGNER_ID]: { id: NEW_DESIGNER_ID, team_id: TEAM, is_bot: false },
+};
 
 function makeClient(channelName = 'general') {
   return {
+    auth: { test: mock.fn(async () => ({ team_id: TEAM, user_id: 'U0PIXELUPBOT' })) },
+    users: {
+      info: mock.fn(async ({ user }) => {
+        if (!SLACK_USERS[user]) throw new Error('user_not_found');
+        return { user: SLACK_USERS[user] };
+      }),
+    },
     conversations: {
       info: mock.fn(async ({ channel }) => ({ channel: { id: channel, name: channelName } })),
     },
@@ -244,6 +259,59 @@ describe('handleClientResponseWatchdog', () => {
     assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
   });
 
+  it('a thread reply from a teammate who is not in conventions.users clears the pending entry', async () => {
+    const client = makeClient();
+    await handleClientResponseWatchdog({ client, event: makeEvent({ ts: '2.0' }), logger: makeLogger() });
+    assert.ok(pendingClientMessages.get(EXTERNAL_CHANNEL));
+
+    await handleClientResponseWatchdog({
+      client,
+      event: makeEvent({ ts: '3.0', thread_ts: '1.0', user: NEW_DESIGNER_ID, text: 'Sure, will rework on this' }),
+      logger: makeLogger(),
+    });
+    assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
+  });
+
+  it('never starts the clock on a message from a teammate who is not in conventions.users', async () => {
+    const classifyMessage = mock.fn(async () => 'REQUEST');
+    await handleClientResponseWatchdog({
+      client: makeClient(),
+      event: makeEvent({ user: NEW_DESIGNER_ID, text: 'First deck is done, please let me know your feedback' }),
+      logger: makeLogger(),
+      classifyMessage,
+    });
+    assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
+    assert.strictEqual(classifyMessage.mock.callCount(), 0);
+  });
+
+  it('counts a thread reply that was also sent to the channel, from either side', async () => {
+    const client = makeClient();
+    const reply = { thread_ts: '1.0', subtype: 'thread_broadcast' };
+    await handleClientResponseWatchdog({ client, event: makeEvent({ ...reply, ts: '2.0' }), logger: makeLogger() });
+    assert.ok(pendingClientMessages.get(EXTERNAL_CHANNEL));
+
+    await handleClientResponseWatchdog({
+      client,
+      event: makeEvent({ ...reply, ts: '3.0', user: MEMBER_ID, text: 'on it' }),
+      logger: makeLogger(),
+    });
+    assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
+  });
+
+  it('a reply from someone in conventions.users counts even when Slack cannot be asked who they are', async () => {
+    const client = makeClient();
+    await handleClientResponseWatchdog({ client, event: makeEvent({ ts: '1.0' }), logger: makeLogger() });
+    client.auth.test = mock.fn(async () => {
+      throw new Error('slack is down');
+    });
+    await handleClientResponseWatchdog({
+      client,
+      event: makeEvent({ ts: '2.0', user: MEMBER_ID, text: 'on it' }),
+      logger: makeLogger(),
+    });
+    assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
+  });
+
   it('does not track a client channel with no internal_channel_id configured', async () => {
     const client = makeClient();
     await handleClientResponseWatchdog({
@@ -378,7 +446,18 @@ describe('handleClientResponseAck', () => {
     assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
   });
 
-  it('ignores a reaction from someone not in conventions.users (e.g. the client themself)', async () => {
+  it('a teammate who is not in conventions.users reacting also clears the pending entry', async () => {
+    const client = makeClient();
+    await handleClientResponseWatchdog({ client, event: makeEvent({ ts: '1.0' }), logger: makeLogger() });
+    await handleClientResponseAck({
+      client,
+      event: makeReactionEvent({ user: NEW_DESIGNER_ID }),
+      logger: makeLogger(),
+    });
+    assert.strictEqual(pendingClientMessages.get(EXTERNAL_CHANNEL), undefined);
+  });
+
+  it('ignores a reaction from the client themself', async () => {
     const client = makeClient();
     await handleClientResponseWatchdog({ client, event: makeEvent({ ts: '1.0' }), logger: makeLogger() });
     await handleClientResponseAck({
